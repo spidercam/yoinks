@@ -1,0 +1,241 @@
+import {spawn, type ChildProcess} from 'node:child_process'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+
+export type VideoStreamInfo = {
+  codec: string
+  tag?: string
+  pixFmt?: string
+}
+
+export type AudioStreamInfo = {
+  codec: string
+}
+
+export type MediaStreams = {
+  video?: VideoStreamInfo
+  audio?: AudioStreamInfo
+}
+
+export type QuickTimePlan = {
+  action: 'none' | 'remux' | 'transcode'
+  targetPath: string
+  ffmpegArgs: string[]
+}
+
+const QT_H264_PIX_FMTS = new Set(['yuv420p', 'yuvj420p'])
+const QT_HEVC_PIX_FMTS = new Set(['yuv420p', 'yuv420p10le'])
+const QT_AUDIO_CODECS = new Set(['aac', 'alac', 'mp3'])
+
+/**
+ * Split a string by top-level commas, ignoring commas inside parentheses.
+ */
+function splitTopLevelCommas(input: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (ch === '(') depth++
+    else if (ch === ')' && depth > 0) depth--
+    else if (ch === ',' && depth === 0) {
+      parts.push(input.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(input.slice(start).trim())
+  return parts
+}
+
+/**
+ * Parse video and audio stream metadata from `ffmpeg -i <file>` stderr output.
+ * Using `ffmpeg -i` avoids needing `ffprobe`, which `ffmpeg-static` does not bundle.
+ */
+export function parseFfmpegStreams(stderr: string): MediaStreams {
+  const result: MediaStreams = {}
+
+  for (const rawLine of stderr.split('\n')) {
+    const line = rawLine.trim()
+    if (!line.startsWith('Stream #')) continue
+    if (line.includes('(attached pic)')) continue
+
+    const videoMatch = /Stream #\d+:\d+[^:]*:\s*Video:\s*(.+)$/i.exec(line)
+    if (videoMatch && !result.video) {
+      const fields = splitTopLevelCommas(videoMatch[1]!)
+      const codecField = fields[0] ?? ''
+      const codec = /^([a-z0-9_]+)/i.exec(codecField)?.[1]?.toLowerCase()
+      const tag = /\(([a-z0-9_]{4})\s*\/\s*0x[0-9a-f]+\)/i.exec(codecField)?.[1]?.toLowerCase()
+      const pixField = fields[1] ?? ''
+      const pixFmt = /^([a-z0-9_]+)/i.exec(pixField)?.[1]?.toLowerCase()
+      if (codec) {
+        result.video = {codec, tag, pixFmt}
+      }
+      continue
+    }
+
+    const audioMatch = /Stream #\d+:\d+[^:]*:\s*Audio:\s*([a-z0-9_]+)/i.exec(line)
+    if (audioMatch && !result.audio) {
+      result.audio = {codec: audioMatch[1]!.toLowerCase()}
+    }
+  }
+
+  return result
+}
+
+function toMp4Path(filepath: string): string {
+  const ext = path.extname(filepath)
+  if (ext.toLowerCase() === '.mp4') return filepath
+  return ext ? `${filepath.slice(0, -ext.length)}.mp4` : `${filepath}.mp4`
+}
+
+/**
+ * Decide whether a downloaded video needs transcoding, remuxing, or no work
+ * to play reliably in QuickTime Player as an MP4.
+ */
+export function planQuickTimeConversion(filepath: string, streams: MediaStreams): QuickTimePlan {
+  const targetPath = toMp4Path(filepath)
+  const isMp4 = path.extname(filepath).toLowerCase() === '.mp4'
+
+  const video = streams.video
+  const audio = streams.audio
+
+  const isCompatibleH264 = video?.codec === 'h264' && Boolean(video.pixFmt && QT_H264_PIX_FMTS.has(video.pixFmt))
+  const isCompatibleHevc = video?.codec === 'hevc' && Boolean(video.pixFmt && QT_HEVC_PIX_FMTS.has(video.pixFmt))
+
+  const videoNeedsTranscode = Boolean(video) && !isCompatibleH264 && !isCompatibleHevc
+  const hevcNeedsTagFix = isCompatibleHevc && video?.tag !== 'hvc1'
+  const h264NeedsTagFix = isCompatibleH264 && Boolean(video?.tag && video.tag !== 'avc1')
+
+  const audioNeedsTranscode = Boolean(audio) && !QT_AUDIO_CODECS.has(audio!.codec)
+
+  if (!videoNeedsTranscode && !audioNeedsTranscode && isMp4 && !hevcNeedsTagFix && !h264NeedsTagFix) {
+    return {action: 'none', targetPath, ffmpegArgs: []}
+  }
+
+  const ffmpegArgs: string[] = ['-map', '0:v:0', '-map', '0:a:0?']
+
+  if (videoNeedsTranscode) {
+    ffmpegArgs.push(
+      '-c:v',
+      'libx264',
+      '-profile:v',
+      'high',
+      '-pix_fmt',
+      'yuv420p',
+      '-crf',
+      '18',
+      '-preset',
+      'medium',
+      '-vf',
+      'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+      '-tag:v',
+      'avc1',
+    )
+  } else if (isCompatibleHevc) {
+    ffmpegArgs.push('-c:v', 'copy', '-tag:v', 'hvc1')
+  } else if (video) {
+    ffmpegArgs.push('-c:v', 'copy', '-tag:v', 'avc1')
+  }
+
+  if (audio) {
+    if (audioNeedsTranscode) {
+      ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k')
+    } else {
+      ffmpegArgs.push('-c:a', 'copy')
+    }
+  }
+
+  ffmpegArgs.push('-movflags', '+faststart')
+
+  return {
+    action: videoNeedsTranscode || audioNeedsTranscode ? 'transcode' : 'remux',
+    targetPath,
+    ffmpegArgs,
+  }
+}
+
+export async function inspectStreams(
+  ffmpegCmd: string,
+  filepath: string,
+  signal?: AbortSignal,
+): Promise<MediaStreams> {
+  const stderr = await new Promise<string>((resolve, reject) => {
+    const child = spawn(ffmpegCmd, ['-hide_banner', '-i', filepath], {signal})
+    let err = ''
+    child.stderr.on('data', chunk => (err += chunk.toString()))
+    child.on('error', reject)
+    child.on('close', () => {
+      if (signal?.aborted) {
+        reject(new Error('Download cancelled.'))
+        return
+      }
+      resolve(err)
+    })
+  })
+  return parseFfmpegStreams(stderr)
+}
+
+export async function ensureQuickTimeCompatible(
+  filepath: string,
+  ffmpegCmd: string | undefined,
+  opts?: {
+    onProcessing?: () => void
+    onSpawn?: (child: ChildProcess | undefined) => void
+    signal?: AbortSignal
+  },
+): Promise<string> {
+  if (!ffmpegCmd) {
+    throw new Error('ffmpeg is required to produce a QuickTime-compatible MP4.')
+  }
+
+  const streams = await inspectStreams(ffmpegCmd, filepath, opts?.signal)
+  const plan = planQuickTimeConversion(filepath, streams)
+
+  if (plan.action === 'none') return filepath
+
+  opts?.onProcessing?.()
+
+  const dir = path.dirname(plan.targetPath)
+  const stem = path.basename(plan.targetPath, '.mp4')
+  const tempPath = path.join(dir, `.${stem}.yoinks-qt-${process.pid}-${Date.now()}.mp4`)
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(
+        ffmpegCmd,
+        ['-y', '-hide_banner', '-loglevel', 'error', '-i', filepath, ...plan.ffmpegArgs, tempPath],
+        {signal: opts?.signal},
+      )
+      opts?.onSpawn?.(child)
+
+      let stderr = ''
+      child.stderr.on('data', chunk => (stderr += chunk.toString()))
+      child.on('error', error => {
+        opts?.onSpawn?.(undefined)
+        reject(error)
+      })
+      child.on('close', code => {
+        opts?.onSpawn?.(undefined)
+        if (opts?.signal?.aborted) {
+          reject(new Error('Download cancelled.'))
+          return
+        }
+        if (code === 0) {
+          resolve()
+        } else {
+          const detail = stderr.trim().split('\n').at(-1)
+          reject(new Error(detail || `ffmpeg failed with exit code ${code}.`))
+        }
+      })
+    })
+
+    await fs.rename(tempPath, plan.targetPath)
+    if (plan.targetPath !== filepath) {
+      await fs.rm(filepath, {force: true})
+    }
+    return plan.targetPath
+  } catch (error) {
+    await fs.rm(tempPath, {force: true}).catch(() => {})
+    throw error
+  }
+}

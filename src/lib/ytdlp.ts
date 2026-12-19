@@ -6,6 +6,7 @@ import path from 'node:path'
 import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
 import {formatBytes} from './format.js'
+import {ensureQuickTimeCompatible} from './quicktime.js'
 
 const YOINKS_DIR = path.join(os.homedir(), '.yoinks', 'bin')
 const RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
@@ -59,12 +60,12 @@ export async function ensureYtDlp(onStatus: (message: string) => void, signal?: 
 }
 
 /**
- * Find ffmpeg for stream merging / mp3 extraction: system install first,
- * ffmpeg-static as fallback. Returns undefined if neither exists — yt-dlp
- * still works for single-file formats without it.
+ * Find ffmpeg for stream merging, mp3 extraction, and QuickTime compatibility:
+ * system install first, ffmpeg-static as fallback. Returns `'ffmpeg'` when on
+ * PATH, an explicit binary path for ffmpeg-static, or `undefined` if neither exists.
  */
 export async function findFfmpeg(): Promise<string | undefined> {
-  if (await commandWorks('ffmpeg', ['-version'])) return undefined // on PATH, yt-dlp finds it itself
+  if (await commandWorks('ffmpeg', ['-version'])) return 'ffmpeg'
   try {
     const mod = await import('ffmpeg-static')
     const ffmpegPath = (mod.default ?? mod) as unknown as string | null
@@ -162,7 +163,7 @@ export function buildChoices(info: VideoInfo): DownloadChoice[] {
       label: `${height}p · mp4${sizeLabel}`,
       args: [
         '-f',
-        `bv*[height=${height}]+ba/b[height=${height}]/bv*[height<=${height}]+ba/b`,
+        `bv*[height=${height}][vcodec^=avc]+ba[acodec^=mp4a]/bv*[height=${height}][vcodec^=avc]+ba/b[height=${height}][vcodec^=avc]/bv*[height=${height}]+ba/b[height=${height}]/bv*[height<=${height}]+ba/b`,
         '--merge-output-format',
         'mp4',
       ],
@@ -173,7 +174,12 @@ export function buildChoices(info: VideoInfo): DownloadChoice[] {
     choices.push({
       kind: 'video',
       label: 'best available · mp4',
-      args: ['-f', 'bv*+ba/b', '--merge-output-format', 'mp4'],
+      args: [
+        '-f',
+        'bv*[vcodec^=avc]+ba[acodec^=mp4a]/bv*[vcodec^=avc]+ba/b[vcodec^=avc]/bv*+ba/b',
+        '--merge-output-format',
+        'mp4',
+      ],
     })
   }
 
@@ -215,7 +221,7 @@ const PROGRESS_TEMPLATE = `${PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(pro
 let activeChild: ChildProcess | undefined
 process.on('exit', () => activeChild?.kill('SIGTERM'))
 
-export function download(
+export async function download(
   opts: {
     ytdlp: string
     ffmpegLocation?: string
@@ -246,9 +252,11 @@ export function download(
     '-o',
     path.join(opts.outDir, '%(title).60s.%(ext)s'),
   ]
-  if (opts.ffmpegLocation) args.push('--ffmpeg-location', opts.ffmpegLocation)
+  if (opts.ffmpegLocation && opts.ffmpegLocation !== 'ffmpeg') {
+    args.push('--ffmpeg-location', opts.ffmpegLocation)
+  }
 
-  return new Promise((resolve, reject) => {
+  const downloadedPath = await new Promise<string>((resolve, reject) => {
     const child = spawn(opts.ytdlp, args, {signal})
     activeChild = child
 
@@ -313,6 +321,19 @@ export function download(
         reject(new Error(cleanYtDlpError(stderr) || `Download failed (yt-dlp exit code ${code}).`))
       }
     })
+  })
+
+  if (opts.choice.kind !== 'video') {
+    return downloadedPath
+  }
+
+  const ffmpegCmd = opts.ffmpegLocation ?? (await findFfmpeg())
+  return ensureQuickTimeCompatible(downloadedPath, ffmpegCmd, {
+    onProcessing: handlers.onProcessing,
+    onSpawn: child => {
+      activeChild = child
+    },
+    signal,
   })
 }
 
