@@ -25,7 +25,7 @@ test('rejects missing, invalid, and unknown options', () => {
   assert.match(parseArgs(['--theme']).error ?? '', /needs a value/)
   assert.match(parseArgs(['--theme', 'sepia']).error ?? '', /unknown theme/)
   assert.match(parseArgs(['--wat']).error ?? '', /unknown option/)
-  assert.match(parseArgs(['one', 'two']).error ?? '', /single url/)
+  assert.match(parseArgs(['one', 'two']).error ?? '', /HTTP/)
 })
 
 test('recognizes only supported modes and cycles through all of them', () => {
@@ -53,4 +53,15 @@ test('auto delegates to terminal colors while forced modes own the full surface'
   assert.equal(themeFor('light').primary, '#18181b')
   assert.equal(themeFor('dark').background, '#18181b')
   assert.equal(themeFor('dark').primary, '#ffffff')
+})
+
+test('batch arguments support pasted lists and reject conflicting formats', () => {
+  const urls = ['https://example.org/a', 'https://example.org/b']
+  assert.deepEqual(parseArgs([urls.join('\n'), '--1080p']).urls, urls)
+  assert.equal(parseArgs(['--1080p', ...urls]).height, 1080)
+  assert.equal(parseArgs(['--best']).height, 0)
+  assert.ok(parseArgs(['--audio', '--original']).error)
+  assert.ok(parseArgs(['--audio', '--720p']).error)
+  assert.ok(parseArgs(['--output']).error)
+  assert.ok(parseArgs(['--update', ...urls]).error)
 })

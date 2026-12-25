@@ -177,3 +177,14 @@ test('ensureQuickTimeCompatible converts a real VP9+Opus webm to H.264+AAC mp4 a
   assert.equal(secondPath, outPath)
   assert.equal(processedAgain, false)
 })
+
+test('rejects an unreadable MP4 without modifying it', async t => {
+  const cmd = await findFfmpeg()
+  assert.ok(cmd)
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-corrupt-'))
+  t.after(() => fs.rm(dir, {recursive: true, force: true}))
+  const file = path.join(dir, 'invalid.mp4')
+  await fs.writeFile(file, 'invalid')
+  await assert.rejects(ensureQuickTimeCompatible(file, cmd), /No readable video/)
+  assert.equal(await fs.readFile(file, 'utf8'), 'invalid')
+})

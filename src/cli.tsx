@@ -1,3 +1,8 @@
+import {execFileSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+import path from 'node:path'
+import {preferences} from './lib/options.js'
+import {batch, doctor} from './lib/commands.js'
 import React from 'react'
 import {createRequire} from 'node:module'
 import {render} from 'ink'
@@ -27,7 +32,18 @@ const HELP = `
     -h, --help      show this help
     -v, --version   show version
 
-  Downloads are saved to ~/Downloads.
+    --best          best available resolution
+    --1080p         cap height (also --720p, --2160p, etc.)
+    --mp4           QuickTime-compatible video (default)
+    --original      keep source codecs
+    --audio         MP3 only
+    --output DIR    destination (default ~/Downloads)
+    --save          remember output, format and resolution
+    --doctor        check dependencies and paths
+    --update        install spidercam/yoinks from master
+
+  Pass multiple URLs for sequential downloads, or pipe one URL per line.
+  A format or quality flag with a URL skips the picker.
   Powered by yt-dlp — YouTube, X, Instagram, Threads, TikTok & 1800+ sites.
 `
 
@@ -44,56 +60,92 @@ if (args.help) {
 }
 
 if (args.version) {
-  console.log(VERSION)
+  console.log('spidercam/yoinks', VERSION)
   process.exit(0)
 }
 
-const initialUrl = args.initialUrl
-const initialThemeMode = args.themeMode ?? 'auto'
+async function run() {
+  if (args.command === 'doctor') {
+    console.log('spidercam/yoinks', VERSION)
+    return doctor()
+  }
+  if (args.command === 'update') {
+    const script = fileURLToPath(new URL('../install.sh', import.meta.url))
+    const prefix = path.resolve(path.dirname(script), '../../..')
+    if (path.basename(path.dirname(path.dirname(script))) !== 'node_modules')
+      throw new Error('Use install.sh to install from a source checkout.')
+    execFileSync('sh', [script], {stdio: 'inherit', env: {...process.env, YOINKS_PREFIX: prefix}})
+    return
+  }
+  const options = preferences(args)
+  if (!args.initialUrl && args.save) {
+    console.log('Saved preferences', options)
+    return
+  }
+  const urls = args.urls ?? (args.initialUrl ? [args.initialUrl] : [])
+  if (!process.stdin.isTTY && !urls.length) {
+    let input = ''
+    for await (const chunk of process.stdin) input += chunk
+    urls.push(...input.split(/\s+/).filter(Boolean))
+    if (!urls.length || !urls.every(isProbablyUrl)) throw new Error('Expected HTTP(S) URLs on stdin.')
+  }
+  if (urls.length && (args.direct || urls.length > 1 || !process.stdin.isTTY || !process.stdout.isTTY)) {
+    return batch(urls, options)
+  }
+  const initialUrl = args.initialUrl
+  const initialThemeMode = args.themeMode ?? 'auto'
 
-const isTTY = Boolean(process.stdout.isTTY)
+  const isTTY = Boolean(process.stdout.isTTY)
 
-// no url given — offer the clipboard url (⇥ to paste) when it already holds one
-let clipboardUrl: string | undefined
-if (!initialUrl && isTTY) {
-  const clipped = readClipboard().trim()
-  // reject multi-line clipboard content — new URL() silently strips newlines
-  if (clipped && !/\s/.test(clipped) && isProbablyUrl(clipped)) clipboardUrl = clipped
-}
-const enterAltScreen = () => process.stdout.write('\x1b[?1049h\x1b[H')
-// also switch mouse tracking off — a crash can skip React effect cleanup
-const leaveAltScreen = () => process.stdout.write('\x1b[?1006l\x1b[?1000l\x1b[?1049l')
+  // no url given — offer the clipboard url (⇥ to paste) when it already holds one
+  let clipboardUrl: string | undefined
+  if (!initialUrl && isTTY) {
+    const clipped = readClipboard().trim()
+    // reject multi-line clipboard content — new URL() silently strips newlines
+    if (clipped && !/\s/.test(clipped) && isProbablyUrl(clipped)) clipboardUrl = clipped
+  }
+  const enterAltScreen = () => process.stdout.write('\x1b[?1049h\x1b[H')
+  // also switch mouse tracking off — a crash can skip React effect cleanup
+  const leaveAltScreen = () => process.stdout.write('\x1b[?1006l\x1b[?1000l\x1b[?1049l')
 
-if (isTTY) {
-  enterAltScreen()
-  process.on('exit', leaveAltScreen)
-  // restore the terminal BEFORE a crash prints, or the stack trace is
-  // wiped along with the alternate screen and the app looks like it
-  // silently quit
-  for (const event of ['uncaughtException', 'unhandledRejection'] as const) {
-    process.on(event, (error: unknown) => {
-      leaveAltScreen()
-      console.error(error)
-      process.exit(1)
-    })
+  if (isTTY) {
+    enterAltScreen()
+    process.on('exit', leaveAltScreen)
+    // restore the terminal BEFORE a crash prints, or the stack trace is
+    // wiped along with the alternate screen and the app looks like it
+    // silently quit
+    for (const event of ['uncaughtException', 'unhandledRejection'] as const) {
+      process.on(event, (error: unknown) => {
+        leaveAltScreen()
+        console.error(error)
+        process.exit(1)
+      })
+    }
+  }
+
+  let outcome: Outcome = {}
+  const {waitUntilExit} = render(
+    <App
+      options={options}
+      initialUrl={initialUrl}
+      clipboardUrl={clipboardUrl}
+      initialThemeMode={initialThemeMode}
+      onOutcome={result => (outcome = result)}
+    />,
+    // keep a copy of every frame so clicks can be hit-tested against it
+    {stdout: captureFrames(process.stdout)},
+  )
+
+  await waitUntilExit()
+
+  if (isTTY) leaveAltScreen()
+  if (outcome.urls) return batch(outcome.urls, options)
+  if (outcome.filepath) {
+    console.log(`✓ yoinked → ${outcome.filepath}`)
   }
 }
 
-let outcome: Outcome = {}
-const {waitUntilExit} = render(
-  <App
-    initialUrl={initialUrl}
-    clipboardUrl={clipboardUrl}
-    initialThemeMode={initialThemeMode}
-    onOutcome={result => (outcome = result)}
-  />,
-  // keep a copy of every frame so clicks can be hit-tested against it
-  {stdout: captureFrames(process.stdout)},
-)
-
-await waitUntilExit()
-
-if (isTTY) leaveAltScreen()
-if (outcome.filepath) {
-  console.log(`✓ yoinked → ${outcome.filepath}`)
-}
+await run().catch(error => {
+  console.error('yoinks:', error instanceof Error ? error.message : String(error))
+  process.exitCode = 1
+})

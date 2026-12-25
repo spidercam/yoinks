@@ -1,5 +1,9 @@
 import {spawn, type ChildProcess} from 'node:child_process'
 import fs from 'node:fs/promises'
+import {publish} from './files.js'
+import {createInterface} from 'node:readline'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
 import path from 'node:path'
 
 export type VideoStreamInfo = {
@@ -112,7 +116,7 @@ export function planQuickTimeConversion(filepath: string, streams: MediaStreams)
     return {action: 'none', targetPath, ffmpegArgs: []}
   }
 
-  const ffmpegArgs: string[] = ['-map', '0:v:0', '-map', '0:a:0?']
+  const ffmpegArgs: string[] = ['-map', '0:V:0', '-map', '0:a:0?']
 
   if (videoNeedsTranscode) {
     ffmpegArgs.push(
@@ -158,6 +162,7 @@ export async function inspectStreams(
   ffmpegCmd: string,
   filepath: string,
   signal?: AbortSignal,
+  onDuration?: (seconds: number) => void,
 ): Promise<MediaStreams> {
   const stderr = await new Promise<string>((resolve, reject) => {
     const child = spawn(ffmpegCmd, ['-hide_banner', '-i', filepath], {signal})
@@ -172,14 +177,26 @@ export async function inspectStreams(
       resolve(err)
     })
   })
-  return parseFfmpegStreams(stderr)
+  const duration = /Duration: (\d+):(\d+):([\d.]+)/.exec(stderr)
+  if (duration) onDuration?.(+duration[1] * 3600 + +duration[2] * 60 + +duration[3])
+  const streams = parseFfmpegStreams(stderr)
+  if (!streams.video) throw new Error('No readable video stream. The download may be corrupt.')
+  return streams
+}
+
+export type Conversion = {fraction: number, speed: number, eta: number}
+
+export async function validateVideo(cmd: string, file: string, signal?: AbortSignal) {
+  // A readable header alone doesn't guarantee that any frame can be decoded.
+  await promisify(execFile)(cmd, ['-v', 'error', '-xerror', '-abort_on', 'empty_output',
+    '-i', file, '-map', '0:V:0', '-frames:v', '1', '-f', 'null', '-'], {signal})
 }
 
 export async function ensureQuickTimeCompatible(
   filepath: string,
   ffmpegCmd: string | undefined,
   opts?: {
-    onProcessing?: () => void
+    onProcessing?: (progress?: Conversion) => void
     onSpawn?: (child: ChildProcess | undefined) => void
     signal?: AbortSignal
   },
@@ -188,10 +205,14 @@ export async function ensureQuickTimeCompatible(
     throw new Error('ffmpeg is required to produce a QuickTime-compatible MP4.')
   }
 
-  const streams = await inspectStreams(ffmpegCmd, filepath, opts?.signal)
+  let duration = 0
+  const streams = await inspectStreams(ffmpegCmd, filepath, opts?.signal, seconds => { duration = seconds })
   const plan = planQuickTimeConversion(filepath, streams)
 
-  if (plan.action === 'none') return filepath
+  if (plan.action === 'none') {
+    await validateVideo(ffmpegCmd, filepath, opts?.signal)
+    return filepath
+  }
 
   opts?.onProcessing?.()
 
@@ -199,14 +220,25 @@ export async function ensureQuickTimeCompatible(
   const stem = path.basename(plan.targetPath, '.mp4')
   const tempPath = path.join(dir, `.${stem}.yoinks-qt-${process.pid}-${Date.now()}.mp4`)
 
-  try {
+  const convert = async (args: string[]) => {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(
         ffmpegCmd,
-        ['-y', '-hide_banner', '-loglevel', 'error', '-i', filepath, ...plan.ffmpegArgs, tempPath],
+        ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-i', filepath, ...args, tempPath],
         {signal: opts?.signal},
       )
       opts?.onSpawn?.(child)
+      let elapsed = 0
+      createInterface({input: child.stdout}).on('line', line => {
+        const [key, value] = line.split('=')
+        if (key === 'out_time_us') elapsed = Number(value) / 1e6
+        if (key !== 'speed' || !duration || !Number.isFinite(elapsed)) return
+        const speed = parseFloat(value)
+        if (speed > 0) opts?.onProcessing?.({
+          fraction: Math.max(0, Math.min(1, elapsed / duration)),
+          speed, eta: Math.round(Math.max(0, duration - elapsed) / speed),
+        })
+      })
 
       let stderr = ''
       child.stderr.on('data', chunk => (stderr += chunk.toString()))
@@ -229,13 +261,33 @@ export async function ensureQuickTimeCompatible(
       })
     })
 
-    await fs.rename(tempPath, plan.targetPath)
-    if (plan.targetPath !== filepath) {
-      await fs.rm(filepath, {force: true})
+    await validateVideo(ffmpegCmd, tempPath, opts?.signal)
+  }
+
+  try {
+    const encoder = plan.ffmpegArgs.indexOf('libx264')
+    if (process.platform === 'darwin' && encoder >= 0) {
+      const hardware = [...plan.ffmpegArgs]
+      hardware.splice(encoder, hardware.indexOf('-vf') - encoder,
+        'h264_videotoolbox', '-allow_sw', '0', '-q:v', '65', '-pix_fmt', 'yuv420p')
+      try {
+        await convert(hardware)
+      } catch {
+        opts?.signal?.throwIfAborted()
+        await convert(plan.ffmpegArgs)
+      }
+    } else {
+      await convert(plan.ffmpegArgs)
     }
-    return plan.targetPath
-  } catch (error) {
+    opts?.signal?.throwIfAborted()
+    if (plan.targetPath === filepath) {
+      await fs.rename(tempPath, filepath)
+      return filepath
+    }
+    const saved = await publish(tempPath, plan.targetPath)
+    await fs.rm(filepath)
+    return saved
+  } finally {
     await fs.rm(tempPath, {force: true}).catch(() => {})
-    throw error
   }
 }

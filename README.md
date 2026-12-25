@@ -14,20 +14,50 @@ no sketchy redirects.
 
 <img src="assets/home.png" alt="yoinks home screen — paste a link and hit yoink" width="100%">
 
-## Install
+## Install the spidercam fork
+
+Use Node 22+ and npm on macOS or Linux. The installer builds the current
+`master` branch and installs into npm's global prefix. Set `YOINKS_PREFIX`
+to choose a different prefix.
 
 ```sh
-npm install -g yoinks
+curl -fsSL https://raw.githubusercontent.com/spidercam/yoinks/master/install.sh | sh
+yoinks --version
+yoinks --doctor
+yoinks --update
 ```
 
-Or try it without installing anything:
+The npm registry package is the upstream project. This fork identifies
+itself as `spidercam/yoinks`. The doctor command checks the active tools
+and fetches yt-dlp on first use if missing.
+
+## Direct and batch downloads
 
 ```sh
-npx yoinks
+yoinks --best "$url"
+yoinks --1080p "$url" "$second_url"
+yoinks --audio "$url"
+yoinks --original "$url"
+yoinks --save --720p --mp4 --output "$HOME/Movies"
+yoinks < urls.txt
 ```
 
-Requires Node 18+. Everything else (yt-dlp, ffmpeg) is fetched or bundled
-automatically.
+Paste several whitespace-separated URLs in the input box or pass them
+together on the command line. Batch mode processes each in order, prints
+completed paths to stdout and reports progress and errors on stderr.
+It continues after individual failures and exits nonzero if any failed.
+
+Use `--save` to persist format, resolution and directory in
+`~/.config/yoinks/preferences.json`. Saved choices come first in the
+interactive picker and apply automatically in batch mode. A resolution
+flag limits known heights, allowing sources with missing height metadata.
+Use `--best` to remove the limit. Original mode keeps source codecs,
+merging separate tracks when necessary.
+
+QuickTime MP4 is the default. On macOS, video transcoding tries VideoToolbox
+first and falls back to libx264. Conversion progress uses FFmpeg's reported
+duration and speed when available. Video validation decodes the first frame.
+Existing files are preserved with numbered names for new downloads.
 
 ## Usage
 
@@ -74,16 +104,6 @@ npm run typecheck
 
 To try it as a global command without publishing: `npm link`, then run
 `yoinks` anywhere.
-
-## Roadmap
-
-- [ ] `--best` / `--mp3` flags to skip the picker (scriptable mode)
-- [ ] `-o <dir>` to choose the output folder
-- [ ] Playlist / thread-with-multiple-videos support
-- [ ] Clipboard detection: launch bare and auto-suggest the url you copied
-- [ ] Self-update for the bundled yt-dlp binary (`yt-dlp -U`)
-- [x] Publish to npm (`npm i -g yoinks` / `npx yoinks`)
-- [ ] `curl yoinks.sh | sh` installer
 
 ## A note on fair use
 

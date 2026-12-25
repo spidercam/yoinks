@@ -1,16 +1,17 @@
 {
   "name": "yoinks",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "yoink any video from YouTube, X, Instagram, Threads & 1800+ sites — right from your terminal. paste. yoink. done.",
   "type": "module",
   "bin": {
     "yoinks": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "install.sh"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "scripts": {
     "build": "tsup",
@@ -53,10 +54,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/pablostanley/yoinks.git"
+    "url": "git+https://github.com/spidercam/yoinks.git"
   },
-  "homepage": "https://github.com/pablostanley/yoinks#readme",
+  "homepage": "https://github.com/spidercam/yoinks#readme",
   "bugs": {
-    "url": "https://github.com/pablostanley/yoinks/issues"
-  }
+    "url": "https://github.com/spidercam/yoinks/issues"
+  },
+  "private": true
 }

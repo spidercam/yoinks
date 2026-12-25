@@ -6,7 +6,8 @@ import path from 'node:path'
 import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
 import {formatBytes} from './format.js'
-import {ensureQuickTimeCompatible} from './quicktime.js'
+import {publish} from './files.js'
+import {ensureQuickTimeCompatible, validateVideo, type Conversion} from './quicktime.js'
 
 const YOINKS_DIR = path.join(os.homedir(), '.yoinks', 'bin')
 const RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
@@ -106,7 +107,7 @@ export type ProbeResult = {
 
 export async function probe(ytdlp: string, url: string, signal?: AbortSignal): Promise<ProbeResult> {
   const stdout = await new Promise<string>((resolve, reject) => {
-    const child = spawn(ytdlp, ['-J', '--no-playlist', '--no-warnings', url], {signal})
+    const child = spawn(ytdlp, ['--ignore-config', '-J', '--no-playlist', '--no-warnings', url], {signal})
     let out = ''
     let stderr = ''
     child.stdout.on('data', chunk => (out += chunk))
@@ -135,7 +136,7 @@ export async function probe(ytdlp: string, url: string, signal?: AbortSignal): P
 
 export type DownloadChoice = {
   label: string
-  kind: 'video' | 'audio'
+  kind: 'video' | 'audio' | 'original'
   args: string[]
 }
 
@@ -212,7 +213,7 @@ export type DownloadProgress = {
 
 export type DownloadHandlers = {
   onProgress: (progress: DownloadProgress) => void
-  onProcessing: () => void
+  onProcessing: (progress?: Conversion) => void
 }
 
 const PROGRESS_PREFIX = 'YOINK|'
@@ -234,7 +235,20 @@ export async function download(
   handlers: DownloadHandlers,
   signal?: AbortSignal,
 ): Promise<string> {
+  await fs.mkdir(opts.outDir, {recursive: true})
+  const staging = await fs.mkdtemp(path.join(path.resolve(opts.outDir), '.yoinks-'))
+  try {
+    const result = await runDownload({...opts, outDir: staging}, handlers, signal)
+    signal?.throwIfAborted()
+    return await publish(result, path.join(path.resolve(opts.outDir), path.basename(result)))
+  } finally {
+    await fs.rm(staging, {recursive: true, force: true})
+  }
+}
+
+async function runDownload(opts: Parameters<typeof download>[0], handlers: DownloadHandlers, signal?: AbortSignal) {
   const args = [
+    '--ignore-config',
     ...(opts.infoJsonPath ? ['--load-info-json', opts.infoJsonPath] : [opts.url]),
     ...opts.choice.args,
     '--no-playlist',
@@ -266,9 +280,6 @@ export async function download(
     let totalParts = 1
     let lastDownloaded = 0
     let buffer = ''
-    // every file yt-dlp writes this run, so a cancel can clean up after itself
-    const destinations: string[] = []
-
     child.stdout.on('data', (chunk: Buffer) => {
       buffer += chunk.toString()
       const lines = buffer.split('\n')
@@ -293,13 +304,7 @@ export async function download(
           // "[info] xxx: Downloading 1 format(s): 395+251" — each id is one file
           totalParts = (line.split('format(s):')[1] ?? '').trim().split('+').length
         } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
-          const merging = /^\[Merger\] Merging formats into "(.+)"$/.exec(line)?.[1]
-          const extracting = /^\[ExtractAudio\] Destination: (.+)$/.exec(line)?.[1]
-          const target = merging ?? extracting
-          if (target) destinations.push(target)
           handlers.onProcessing()
-        } else if (line.startsWith('[download] Destination: ')) {
-          destinations.push(line.slice('[download] Destination: '.length))
         } else if (path.isAbsolute(line)) {
           filepath = line
         }
@@ -310,8 +315,6 @@ export async function download(
     child.on('close', code => {
       activeChild = undefined
       if (signal?.aborted) {
-        // cancelled on purpose — don't leave half-written files behind
-        void removePartials(destinations)
         reject(new Error('Download cancelled.'))
         return
       }
@@ -323,6 +326,14 @@ export async function download(
     })
   })
 
+  if (path.dirname(downloadedPath) !== opts.outDir || !(await fs.lstat(downloadedPath)).isFile()) {
+    throw new Error('Unexpected download path')
+  }
+  if (opts.choice.kind === 'original') {
+    const cmd = opts.ffmpegLocation ?? await findFfmpeg()
+    if (!cmd) throw new Error('ffmpeg is required to validate video.')
+    await validateVideo(cmd, downloadedPath, signal)
+  }
   if (opts.choice.kind !== 'video') {
     return downloadedPath
   }
@@ -335,14 +346,6 @@ export async function download(
     },
     signal,
   })
-}
-
-function removePartials(destinations: string[]): Promise<unknown> {
-  return Promise.allSettled(
-    destinations
-      .flatMap(dest => [dest, `${dest}.part`, `${dest}.ytdl`])
-      .map(file => fs.rm(file, {force: true})),
-  )
 }
 
 function toNumber(value: string | undefined): number | undefined {

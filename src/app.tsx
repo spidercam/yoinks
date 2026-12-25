@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react'
 import os from 'node:os'
-import path from 'node:path'
+import {directChoice, type preferences} from './lib/options.js'
+import {conversionLabel} from './lib/commands.js'
+import type {Conversion} from './lib/quicktime.js'
 import {Box, Text, useApp, useInput, useStdout} from 'ink'
 import SelectInput, {type IndicatorProps, type ItemProps} from 'ink-select-input'
 import Spinner from 'ink-spinner'
@@ -28,7 +30,6 @@ import {
   type VideoInfo,
 } from './lib/ytdlp.js'
 
-const OUT_DIR = path.join(os.homedir(), 'Downloads')
 const YOINK_BUTTON = 'yoink'
 const DONE_LABEL = '↵ yoink another'
 const TAGLINE = 'yoink any video. paste. yoink. done.'
@@ -83,7 +84,7 @@ function indeterminateMeta(progress: DownloadProgress): string {
   return `${partLabel(progress)}${bytes.padStart(8)}  ${speed.padEnd(10)}`
 }
 
-export type Outcome = {filepath?: string}
+export type Outcome = {filepath?: string, urls?: string[]}
 
 type Phase =
   | {name: 'input'; warning?: string}
@@ -92,6 +93,7 @@ type Phase =
   | {
       name: 'downloading'
       choice: DownloadChoice
+      conversion?: Conversion
       progress?: DownloadProgress
       processing: boolean
       refreshing?: boolean
@@ -126,6 +128,7 @@ const HINTS: Record<Phase['name'], Array<[string, string]>> = {
 }
 
 type AppProps = {
+  options: ReturnType<typeof preferences>
   initialUrl?: string
   clipboardUrl?: string
   initialThemeMode?: ThemeMode
@@ -146,11 +149,13 @@ export function App({initialThemeMode = 'auto', ...props}: AppProps) {
 }
 
 function AppContent({
+  options,
   initialUrl,
   clipboardUrl,
   onOutcome,
   cycleTheme,
 }: {
+  options: ReturnType<typeof preferences>
   initialUrl?: string
   clipboardUrl?: string
   onOutcome: (outcome: Outcome) => void
@@ -191,14 +196,22 @@ function AppContent({
       if (controller.signal.aborted) return
       infoJsonRef.current = infoJsonPath
       setInfo(videoInfo)
-      setChoices(buildChoices(videoInfo))
+      const items = buildChoices(videoInfo)
+      const original = directChoice({...options, format: 'original'})
+      if (options.format === 'original') items.unshift(original)
+      else {
+        items.push(original)
+        if (options.format === 'audio') items.unshift(items.splice(items.length - 2, 1)[0])
+        else if (options.height) items.unshift(directChoice(options))
+      }
+      setChoices(items)
       highlightRef.current = 0
       setPhase({name: 'picking'})
     } catch (error) {
       if (controller.signal.aborted) return
       setPhase({name: 'error', message: error instanceof Error ? error.message : String(error)})
     }
-  }, [])
+  }, [options])
 
   useEffect(() => {
     if (initialUrl) void startProbe(initialUrl)
@@ -234,8 +247,14 @@ function AppContent({
 
   const handleUrlSubmit = (value: string) => {
     const trimmed = value.trim()
-    if (!isProbablyUrl(trimmed)) {
+    const urls = trimmed.split(/\s+/)
+    if (!urls.every(isProbablyUrl)) {
       setPhase({name: 'input', warning: 'that doesn’t look like a link — paste a full url'})
+      return
+    }
+    if (urls.length > 1) {
+      onOutcome({urls})
+      exit()
       return
     }
     setUrl(trimmed)
@@ -254,12 +273,12 @@ function AppContent({
       const handlers = {
         onProgress: (progress: DownloadProgress) =>
           setPhase(prev => (prev.name === 'downloading' ? {...prev, progress, processing: false} : prev)),
-        onProcessing: () =>
-          setPhase(prev => (prev.name === 'downloading' ? {...prev, processing: true} : prev)),
+        onProcessing: (conversion?: Conversion) =>
+          setPhase(prev => (prev.name === 'downloading' ? {...prev, processing: true, conversion} : prev)),
       }
       try {
         const ffmpegLocation = await findFfmpeg()
-        const base = {ytdlp: ytdlpRef.current, ffmpegLocation, url, choice, outDir: OUT_DIR}
+        const base = {ytdlp: ytdlpRef.current, ffmpegLocation, url, choice, outDir: options.output}
         let filepath: string
         try {
           // reuse the probe's metadata — starts immediately instead of re-extracting
@@ -354,7 +373,7 @@ function AppContent({
               placeholder="https://youtube.com/watch?v=…"
               width={boxWidth - 6}
               history={history}
-              submitOnPaste={isProbablyUrl}
+              submitOnPaste={text => text.split(/\s+/).every(isProbablyUrl)}
               onTab={() => {
                 if (clipboardOffered) setUrlInput(clipboardUrl!)
               }}
@@ -419,7 +438,13 @@ function AppContent({
           </Text>
           <Gap />
           {/* every branch is exactly three rows — bar, gap, meta — so the layout never jumps */}
-          {phase.processing ? (
+          {phase.processing && phase.conversion ? (
+            <>
+              <ProgressBar percent={phase.conversion.fraction} />
+              <Gap />
+              <Text color={theme.gray}>{conversionLabel(phase.conversion)}</Text>
+            </>
+          ) : phase.processing ? (
             <>
               <ProgressBar percent={1} />
               <Gap />

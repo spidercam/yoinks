@@ -1,6 +1,18 @@
 import {isThemeMode, type ThemeMode} from '../theme.js'
 
-export type CliArgs = {
+import {isProbablyUrl} from './platforms.js'
+
+export type Preferences = {
+  format?: 'mp4' | 'original' | 'audio'
+  height?: number
+  output?: string
+}
+
+export type CliArgs = Preferences & {
+  urls?: string[]
+  command?: 'doctor' | 'update'
+  save?: boolean
+  direct?: boolean
   help: boolean
   version: boolean
   initialUrl?: string
@@ -18,6 +30,23 @@ export function parseArgs(args: string[]): CliArgs {
       result.help = true
     } else if (arg === '-v' || arg === '--version') {
       result.version = true
+    } else if (arg === '--doctor' || arg === '--update') {
+      if (args.length !== 1) return {...result, error: 'use this command alone'}
+      result.command = arg === '--doctor' ? 'doctor' : 'update'
+    } else if (arg === '--save') {
+      result.save = true
+    } else if (arg === '--output') {
+      const value = args[++index]
+      if (!value || value.startsWith('-')) return {...result, error: '--output needs a directory'}
+      result.output = value
+    } else if (arg === '--audio' || arg === '--original' || arg === '--mp4') {
+      if (result.format) return {...result, error: 'choose only one format'}
+      result.format = arg.slice(2) as Preferences['format']
+      result.direct = true
+    } else if (arg === '--best' || /^--[1-9]\d{0,4}p$/.test(arg)) {
+      if (result.height !== undefined) return {...result, error: 'choose only one resolution'}
+      result.height = arg === '--best' ? 0 : Number(arg.slice(2, -1))
+      result.direct = true
     } else if (arg === '--theme') {
       const value = args[++index]
       if (!value) return {...result, error: '--theme needs a value: auto, light, or dark'}
@@ -30,11 +59,13 @@ export function parseArgs(args: string[]): CliArgs {
     } else if (arg.startsWith('-')) {
       return {...result, error: `unknown option “${arg}”`}
     } else {
-      positional.push(arg)
+      positional.push(...arg.trim().split(/\s+/))
     }
   }
 
-  if (positional.length > 1) return {...result, error: 'expected a single url'}
+  if (result.format === 'audio' && result.height !== undefined) return {...result, error: 'audio has no resolution'}
+  if (positional.some(url => !isProbablyUrl(url))) return {...result, error: 'expected HTTP(S) URLs'}
+  if (positional.length > 1) result.urls = positional
   result.initialUrl = positional[0]
   return result
 }
