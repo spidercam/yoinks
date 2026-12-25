@@ -6,11 +6,13 @@ export type Preferences = {
   format?: 'mp4' | 'original' | 'audio'
   height?: number
   output?: string
+  cookies?: string
 }
 
 export type CliArgs = Preferences & {
   urls?: string[]
   command?: 'doctor' | 'update'
+  playlist?: boolean
   save?: boolean
   direct?: boolean
   help: boolean
@@ -35,10 +37,23 @@ export function parseArgs(args: string[]): CliArgs {
       result.command = arg === '--doctor' ? 'doctor' : 'update'
     } else if (arg === '--save') {
       result.save = true
+    } else if (arg === '--playlist') {
+      result.playlist = true
+      result.direct = true
     } else if (arg === '--output') {
       const value = args[++index]
       if (!value || value.startsWith('-')) return {...result, error: '--output needs a directory'}
       result.output = value
+    } else if (arg === '--cookies') {
+      const value = args[++index]
+      if (!value || value.startsWith('-') || /\s/.test(value))
+        return {...result, error: '--cookies needs a browser name (e.g. safari, chrome, firefox, or none)'}
+      result.cookies = value
+    } else if (arg.startsWith('--cookies=')) {
+      const value = arg.slice('--cookies='.length)
+      if (!value || value.startsWith('-') || /\s/.test(value))
+        return {...result, error: '--cookies needs a browser name (e.g. safari, chrome, firefox, or none)'}
+      result.cookies = value
     } else if (arg === '--audio' || arg === '--original' || arg === '--mp4') {
       if (result.format) return {...result, error: 'choose only one format'}
       result.format = arg.slice(2) as Preferences['format']

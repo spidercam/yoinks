@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process'
-import {ensureYtDlp, findFfmpeg, download} from './ytdlp.js'
+import {downloadAll, ensureYtDlp, findFfmpeg} from './ytdlp.js'
 import {directChoice, type preferences} from './options.js'
 import {addToHistory} from './history.js'
 import {formatEta} from './format.js'
@@ -23,10 +23,25 @@ export async function doctor() {
   }
 }
 
-export async function batch(urls: string[], options: ReturnType<typeof preferences>) {
+export async function batch(
+  urls: string[],
+  options: ReturnType<typeof preferences>,
+  opts?: {playlist?: boolean},
+) {
   const controller = new AbortController()
   const cancel = () => controller.abort()
   process.once('SIGINT', cancel)
+  let wroteInline = false
+  const writeInline = (text: string) => {
+    if (!process.stderr.isTTY) return
+    process.stderr.write(`\r${text}\x1b[K`)
+    wroteInline = true
+  }
+  const finishInline = () => {
+    if (!wroteInline) return
+    process.stderr.write('\n')
+    wroteInline = false
+  }
   try {
     const ytdlp = await ensureYtDlp(console.error, controller.signal)
     const ffmpegLocation = await findFfmpeg()
@@ -34,26 +49,41 @@ export async function batch(urls: string[], options: ReturnType<typeof preferenc
     const choice = directChoice(options)
     for (const [index, url] of urls.entries()) {
       if (controller.signal.aborted) break
-      console.error(`[${index + 1}/${urls.length}] ${choice.label}`)
+      console.error(`[${index + 1}/${urls.length}] ${choice.label}${opts?.playlist ? ' · playlist' : ''}`)
       try {
-        const file = await download({url, choice, ytdlp, ffmpegLocation, outDir: options.output}, {
-          onProgress: p => {
-            if (process.stderr.isTTY && p.totalBytes)
-              process.stderr.write(`\rDownloading ${Math.round(100 * p.downloadedBytes / p.totalBytes)}%   `)
+        const files = await downloadAll(
+          {
+            url,
+            choice,
+            ytdlp,
+            ffmpegLocation,
+            outDir: options.output,
+            cookies: options.cookies,
+            playlist: opts?.playlist,
           },
-          onProcessing: p => {
-            if (p) console.error(`\r${Math.round(p.fraction * 100)}% ${conversionLabel(p)}`)
+          {
+            onProgress: p => {
+              if (p.totalBytes) {
+                writeInline(`Downloading ${Math.round((100 * p.downloadedBytes) / p.totalBytes)}%`)
+              }
+            },
+            onProcessing: p => {
+              if (p) writeInline(`${Math.round(p.fraction * 100)}% ${conversionLabel(p)}`)
+            },
           },
-        }, controller.signal)
-        if (process.stderr.isTTY) console.error()
-        console.log(file)
+          controller.signal,
+        )
+        finishInline()
+        for (const file of files) console.log(file)
         addToHistory(url)
       } catch (error) {
+        finishInline()
         console.error(error instanceof Error ? error.message : String(error))
         process.exitCode = 1
       }
     }
   } finally {
+    finishInline()
     process.off('SIGINT', cancel)
     if (controller.signal.aborted) process.exitCode = 130
   }

@@ -29,7 +29,8 @@ yoinks --update
 
 The npm registry package is the upstream project. This fork identifies
 itself as `spidercam/yoinks`. The doctor command checks the active tools
-and fetches yt-dlp on first use if missing.
+and fetches yt-dlp on first use if missing. `yoinks --update` updates both
+`yoinks` and `yt-dlp`.
 
 ## Direct and batch downloads
 
@@ -38,7 +39,9 @@ yoinks --best "$url"
 yoinks --1080p "$url" "$second_url"
 yoinks --audio "$url"
 yoinks --original "$url"
-yoinks --save --720p --mp4 --output "$HOME/Movies"
+yoinks --cookies chrome "$url"
+yoinks --playlist "$playlist_url"
+yoinks --save --720p --mp4 --cookies safari --output "$HOME/Movies"
 yoinks < urls.txt
 ```
 
@@ -47,12 +50,14 @@ together on the command line. Batch mode processes each in order, prints
 completed paths to stdout and reports progress and errors on stderr.
 It continues after individual failures and exits nonzero if any failed.
 
-Use `--save` to persist format, resolution and directory in
-`~/.config/yoinks/preferences.json`. Saved choices come first in the
+Use `--save` to persist format, resolution, output directory, and browser
+cookies in `~/.config/yoinks/preferences.json`. Pass `--cookies none` with
+`--save` to clear a saved browser. Saved choices come first in the
 interactive picker and apply automatically in batch mode. A resolution
 flag limits known heights, allowing sources with missing height metadata.
 Use `--best` to remove the limit. Original mode keeps source codecs,
-merging separate tracks when necessary.
+merging separate tracks when necessary. Pass `--playlist` to download an
+entire playlist instead of a single video.
 
 QuickTime MP4 is the default. On macOS, video transcoding tries VideoToolbox
 first and falls back to libx264. Conversion progress uses FFmpeg's reported

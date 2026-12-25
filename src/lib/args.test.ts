@@ -65,3 +65,14 @@ test('batch arguments support pasted lists and reject conflicting formats', () =
   assert.ok(parseArgs(['--output']).error)
   assert.ok(parseArgs(['--update', ...urls]).error)
 })
+
+test('parses --cookies and --playlist options', () => {
+  const url = 'https://example.org/watch?v=1&list=abc'
+  assert.equal(parseArgs(['--cookies', 'safari', url]).cookies, 'safari')
+  assert.equal(parseArgs(['--cookies=chrome:Default', url]).cookies, 'chrome:Default')
+  assert.equal(parseArgs(['--playlist', url]).playlist, true)
+  assert.equal(parseArgs(['--playlist', url]).direct, true)
+  assert.ok(parseArgs(['--cookies']).error)
+  assert.ok(parseArgs(['--cookies=']).error)
+  assert.ok(parseArgs(['--cookies', '--best']).error)
+})

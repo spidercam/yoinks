@@ -1,4 +1,4 @@
-import {spawn, type ChildProcess} from 'node:child_process'
+import {execFileSync, spawn, type ChildProcess} from 'node:child_process'
 import {createWriteStream} from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -34,6 +34,21 @@ function commandWorks(cmd: string, args: string[]): Promise<boolean> {
   })
 }
 
+async function downloadYtDlpBinary(dest: string, signal?: AbortSignal): Promise<string> {
+  await fs.mkdir(path.dirname(dest), {recursive: true})
+  const url = `${RELEASE_BASE}/${ytDlpAssetName()}`
+  const response = await fetch(url, {signal})
+  if (!response.ok || !response.body) {
+    throw new Error(`Could not download yt-dlp (${response.status}). Check your connection and try again.`)
+  }
+
+  const tmp = `${dest}.download`
+  await pipeline(Readable.fromWeb(response.body as never), createWriteStream(tmp), {signal})
+  await fs.chmod(tmp, 0o755)
+  await fs.rename(tmp, dest)
+  return dest
+}
+
 /**
  * Resolve a usable yt-dlp binary: system install first, then a previously
  * downloaded copy, then download the standalone binary from GitHub releases.
@@ -45,19 +60,49 @@ export async function ensureYtDlp(onStatus: (message: string) => void, signal?: 
   if (await commandWorks(local, ['--version'])) return local
 
   onStatus('first run: fetching yt-dlp…')
-  await fs.mkdir(YOINKS_DIR, {recursive: true})
+  return downloadYtDlpBinary(local, signal)
+}
 
-  const url = `${RELEASE_BASE}/${ytDlpAssetName()}`
-  const response = await fetch(url, {signal})
-  if (!response.ok || !response.body) {
-    throw new Error(`Could not download yt-dlp (${response.status}). Check your connection and try again.`)
+/**
+ * Update whichever yt-dlp installation is active (Homebrew, system standalone,
+ * or the copy managed in ~/.yoinks/bin). Failures are logged rather than fatal
+ * so a yoinks update still succeeds.
+ */
+export async function updateYtDlp(onStatus: (message: string) => void): Promise<void> {
+  if (await commandWorks('yt-dlp', ['--version'])) {
+    let resolved = ''
+    try {
+      const whichCmd = process.platform === 'win32' ? 'where' : 'which'
+      const binPath = execFileSync(whichCmd, ['yt-dlp'], {encoding: 'utf8'}).trim().split(/\r?\n/)[0] ?? ''
+      if (binPath) resolved = await fs.realpath(binPath)
+    } catch {
+      // ignore path resolution errors
+    }
+
+    if (resolved && /\/(homebrew|Cellar\/yt-dlp)\//i.test(resolved) && (await commandWorks('brew', ['--version']))) {
+      onStatus('Updating yt-dlp via Homebrew…')
+      try {
+        execFileSync('brew', ['upgrade', 'yt-dlp'], {stdio: 'inherit'})
+      } catch {
+        onStatus('yt-dlp Homebrew upgrade skipped (may already be up to date).')
+      }
+      return
+    }
+
+    onStatus('Updating yt-dlp…')
+    try {
+      execFileSync('yt-dlp', ['-U'], {stdio: 'inherit'})
+    } catch {
+      onStatus('Could not self-update system yt-dlp; update it with your package manager.')
+    }
+    return
   }
 
-  const tmp = `${local}.download`
-  await pipeline(Readable.fromWeb(response.body as never), createWriteStream(tmp), {signal})
-  await fs.chmod(tmp, 0o755)
-  await fs.rename(tmp, local)
-  return local
+  const local = path.join(YOINKS_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
+  if (await commandWorks(local, ['--version'])) {
+    onStatus('Updating bundled yt-dlp…')
+    await downloadYtDlpBinary(local)
+  }
 }
 
 /**
@@ -105,9 +150,18 @@ export type ProbeResult = {
   infoJsonPath: string
 }
 
-export async function probe(ytdlp: string, url: string, signal?: AbortSignal): Promise<ProbeResult> {
+export async function probe(
+  ytdlp: string,
+  url: string,
+  signal?: AbortSignal,
+  opts?: {cookies?: string},
+): Promise<ProbeResult> {
+  const args = ['--ignore-config', '-J', '--no-playlist', '--no-warnings']
+  if (opts?.cookies) args.push('--cookies-from-browser', opts.cookies)
+  args.push(url)
+
   const stdout = await new Promise<string>((resolve, reject) => {
-    const child = spawn(ytdlp, ['--ignore-config', '-J', '--no-playlist', '--no-warnings', url], {signal})
+    const child = spawn(ytdlp, args, {signal})
     let out = ''
     let stderr = ''
     child.stdout.on('data', chunk => (out += chunk))
@@ -222,36 +276,55 @@ const PROGRESS_TEMPLATE = `${PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(pro
 let activeChild: ChildProcess | undefined
 process.on('exit', () => activeChild?.kill('SIGTERM'))
 
+export type DownloadOptions = {
+  ytdlp: string
+  ffmpegLocation?: string
+  url: string
+  /** When set, reuse the probe's metadata instead of re-extracting — starts much faster. */
+  infoJsonPath?: string
+  choice: DownloadChoice
+  outDir: string
+  cookies?: string
+  playlist?: boolean
+}
+
 export async function download(
-  opts: {
-    ytdlp: string
-    ffmpegLocation?: string
-    url: string
-    /** When set, reuse the probe's metadata instead of re-extracting — starts much faster. */
-    infoJsonPath?: string
-    choice: DownloadChoice
-    outDir: string
-  },
+  opts: DownloadOptions,
   handlers: DownloadHandlers,
   signal?: AbortSignal,
 ): Promise<string> {
+  const files = await downloadAll(opts, handlers, signal)
+  return files[0]!
+}
+
+export async function downloadAll(
+  opts: DownloadOptions,
+  handlers: DownloadHandlers,
+  signal?: AbortSignal,
+): Promise<string[]> {
   await fs.mkdir(opts.outDir, {recursive: true})
   const staging = await fs.mkdtemp(path.join(path.resolve(opts.outDir), '.yoinks-'))
   try {
-    const result = await runDownload({...opts, outDir: staging}, handlers, signal)
+    const results = await runDownload({...opts, outDir: staging}, handlers, signal)
     signal?.throwIfAborted()
-    return await publish(result, path.join(path.resolve(opts.outDir), path.basename(result)))
+    const published: string[] = []
+    for (const result of results) {
+      published.push(await publish(result, path.join(path.resolve(opts.outDir), path.basename(result))))
+    }
+    return published
   } finally {
     await fs.rm(staging, {recursive: true, force: true})
   }
 }
 
-async function runDownload(opts: Parameters<typeof download>[0], handlers: DownloadHandlers, signal?: AbortSignal) {
+async function runDownload(opts: DownloadOptions, handlers: DownloadHandlers, signal?: AbortSignal) {
+  const outputTemplate = opts.playlist ? '%(playlist_index)02d - %(title).60s.%(ext)s' : '%(title).60s.%(ext)s'
   const args = [
     '--ignore-config',
-    ...(opts.infoJsonPath ? ['--load-info-json', opts.infoJsonPath] : [opts.url]),
+    ...(opts.cookies ? ['--cookies-from-browser', opts.cookies] : []),
+    ...(opts.infoJsonPath && !opts.playlist ? ['--load-info-json', opts.infoJsonPath] : [opts.url]),
     ...opts.choice.args,
-    '--no-playlist',
+    opts.playlist ? '--yes-playlist' : '--no-playlist',
     '--no-warnings',
     '--newline',
     // --print implies --quiet, which suppresses progress bars and the
@@ -264,18 +337,18 @@ async function runDownload(opts: Parameters<typeof download>[0], handlers: Downl
     'after_move:filepath',
     '--no-simulate',
     '-o',
-    path.join(opts.outDir, '%(title).60s.%(ext)s'),
+    path.join(opts.outDir, outputTemplate),
   ]
   if (opts.ffmpegLocation && opts.ffmpegLocation !== 'ffmpeg') {
     args.push('--ffmpeg-location', opts.ffmpegLocation)
   }
 
-  const downloadedPath = await new Promise<string>((resolve, reject) => {
+  const downloadedPaths = await new Promise<string[]>((resolve, reject) => {
     const child = spawn(opts.ytdlp, args, {signal})
     activeChild = child
 
     let stderr = ''
-    let filepath = ''
+    const filepaths: string[] = []
     let part = 0
     let totalParts = 1
     let lastDownloaded = 0
@@ -305,8 +378,8 @@ async function runDownload(opts: Parameters<typeof download>[0], handlers: Downl
           totalParts = (line.split('format(s):')[1] ?? '').trim().split('+').length
         } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
           handlers.onProcessing()
-        } else if (path.isAbsolute(line)) {
-          filepath = line
+        } else if (path.isAbsolute(line) && !filepaths.includes(line)) {
+          filepaths.push(line)
         }
       }
     })
@@ -318,34 +391,39 @@ async function runDownload(opts: Parameters<typeof download>[0], handlers: Downl
         reject(new Error('Download cancelled.'))
         return
       }
-      if (code === 0 && filepath) {
-        resolve(filepath)
+      if (code === 0 && filepaths.length > 0) {
+        resolve(filepaths)
       } else {
         reject(new Error(cleanYtDlpError(stderr) || `Download failed (yt-dlp exit code ${code}).`))
       }
     })
   })
 
-  if (path.dirname(downloadedPath) !== opts.outDir || !(await fs.lstat(downloadedPath)).isFile()) {
-    throw new Error('Unexpected download path')
+  const outputs: string[] = []
+  const ffmpegCmd = opts.choice.kind !== 'audio' ? opts.ffmpegLocation ?? (await findFfmpeg()) : undefined
+  for (const downloadedPath of downloadedPaths) {
+    if (path.dirname(downloadedPath) !== opts.outDir || !(await fs.lstat(downloadedPath)).isFile()) {
+      throw new Error('Unexpected download path')
+    }
+    if (opts.choice.kind === 'original') {
+      if (!ffmpegCmd) throw new Error('ffmpeg is required to validate video.')
+      await validateVideo(ffmpegCmd, downloadedPath, signal)
+      outputs.push(downloadedPath)
+    } else if (opts.choice.kind === 'video') {
+      outputs.push(
+        await ensureQuickTimeCompatible(downloadedPath, ffmpegCmd, {
+          onProcessing: handlers.onProcessing,
+          onSpawn: child => {
+            activeChild = child
+          },
+          signal,
+        }),
+      )
+    } else {
+      outputs.push(downloadedPath)
+    }
   }
-  if (opts.choice.kind === 'original') {
-    const cmd = opts.ffmpegLocation ?? await findFfmpeg()
-    if (!cmd) throw new Error('ffmpeg is required to validate video.')
-    await validateVideo(cmd, downloadedPath, signal)
-  }
-  if (opts.choice.kind !== 'video') {
-    return downloadedPath
-  }
-
-  const ffmpegCmd = opts.ffmpegLocation ?? (await findFfmpeg())
-  return ensureQuickTimeCompatible(downloadedPath, ffmpegCmd, {
-    onProcessing: handlers.onProcessing,
-    onSpawn: child => {
-      activeChild = child
-    },
-    signal,
-  })
+  return outputs
 }
 
 function toNumber(value: string | undefined): number | undefined {

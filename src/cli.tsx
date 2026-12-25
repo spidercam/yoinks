@@ -3,6 +3,7 @@ import {fileURLToPath} from 'node:url'
 import path from 'node:path'
 import {preferences} from './lib/options.js'
 import {batch, doctor} from './lib/commands.js'
+import {updateYtDlp} from './lib/ytdlp.js'
 import React from 'react'
 import {createRequire} from 'node:module'
 import {render} from 'ink'
@@ -38,9 +39,11 @@ const HELP = `
     --original      keep source codecs
     --audio         MP3 only
     --output DIR    destination (default ~/Downloads)
-    --save          remember output, format and resolution
+    --cookies NAME  read browser cookies (safari, chrome, firefox, or none)
+    --playlist      download an entire playlist instead of a single video
+    --save          remember output, format, resolution, and cookies
     --doctor        check dependencies and paths
-    --update        install spidercam/yoinks from master
+    --update        update spidercam/yoinks and yt-dlp
 
   Pass multiple URLs for sequential downloads, or pipe one URL per line.
   A format or quality flag with a URL skips the picker.
@@ -75,6 +78,7 @@ async function run() {
     if (path.basename(path.dirname(path.dirname(script))) !== 'node_modules')
       throw new Error('Use install.sh to install from a source checkout.')
     execFileSync('sh', [script], {stdio: 'inherit', env: {...process.env, YOINKS_PREFIX: prefix}})
+    await updateYtDlp(console.log)
     return
   }
   const options = preferences(args)
@@ -90,7 +94,7 @@ async function run() {
     if (!urls.length || !urls.every(isProbablyUrl)) throw new Error('Expected HTTP(S) URLs on stdin.')
   }
   if (urls.length && (args.direct || urls.length > 1 || !process.stdin.isTTY || !process.stdout.isTTY)) {
-    return batch(urls, options)
+    return batch(urls, options, {playlist: args.playlist})
   }
   const initialUrl = args.initialUrl
   const initialThemeMode = args.themeMode ?? 'auto'

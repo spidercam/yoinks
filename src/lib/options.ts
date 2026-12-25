@@ -6,12 +6,21 @@ import type {DownloadChoice} from './ytdlp.js'
 
 export function preferences(args: CliArgs, file = path.join(os.homedir(), '.config/yoinks/preferences.json')) {
   const saved: Preferences = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
-  const options = {
+  const rawCookies = args.cookies !== undefined
+    ? (args.cookies === 'none' || args.cookies === 'off' ? undefined : args.cookies)
+    : saved.cookies
+  const options: {output: string; format: 'mp4' | 'original' | 'audio'; height: number; cookies?: string} = {
     output: path.resolve(args.output ?? saved.output ?? path.join(os.homedir(), 'Downloads')),
     format: args.format ?? (args.height !== undefined && saved.format === 'audio' ? 'mp4' : saved.format ?? 'mp4'),
     height: args.height ?? saved.height ?? 0,
+    ...(rawCookies !== undefined ? {cookies: rawCookies} : {}),
   }
-  if (!['mp4', 'audio', 'original'].includes(options.format) || !Number.isSafeInteger(options.height) || options.height < 0)
+  if (
+    !['mp4', 'original', 'audio'].includes(options.format) ||
+    !Number.isSafeInteger(options.height) ||
+    options.height < 0 ||
+    (options.cookies !== undefined && (typeof options.cookies !== 'string' || !options.cookies || /\s/.test(options.cookies)))
+  )
     throw new Error(`Invalid preferences in ${file}`)
   if (args.save) {
     fs.mkdirSync(path.dirname(file), {recursive: true})
