@@ -16,9 +16,8 @@ no sketchy redirects.
 
 ## Install the spidercam fork
 
-Use Node 22+ and npm on macOS or Linux. The installer builds the current
-`master` branch and installs into npm's global prefix. Set `YOINKS_PREFIX`
-to choose a different prefix.
+Use Node 22+ and pnpm on macOS or Linux. The installer builds the current
+`master` branch and installs into pnpm's global bin directory.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/spidercam/yoinks/master/install.sh | sh
@@ -100,14 +99,14 @@ click the theme control in the footer to cycle through `auto`, `light`, and
 ## Development
 
 ```sh
-npm install
-npm run build        # bundle to dist/ with tsup
-npm run dev          # rebuild on change
+pnpm install
+pnpm run build        # bundle to dist/ with tsup
+pnpm run dev          # rebuild on change
 node dist/cli.js <url>
-npm run typecheck
+pnpm run typecheck
 ```
 
-To try it as a global command without publishing: `npm link`, then run
+To try it as a global command without publishing: `pnpm add -g link:.`, then run
 `yoinks` anywhere.
 
 ## A note on fair use

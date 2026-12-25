@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: false
+  ffmpeg-static: true
+  fsevents: false
+
+overrides:
+  esbuild: "^0.28.1"
