@@ -1,12 +1,12 @@
 import path from 'node:path'
 import {localFile} from './lib/local.js'
-import {optimize, presets, type Preset} from './lib/optimize.js'
+import {optimize, presets, type OptimizeOptions, type Preset} from './lib/optimize.js'
 import React, {useCallback, useEffect, useRef, useState} from 'react'
 import os from 'node:os'
 import {directChoice, type preferences} from './lib/options.js'
 import {conversionLabel} from './lib/commands.js'
 import type {Conversion} from './lib/quicktime.js'
-import {Box, Text, useApp, useInput, useStdout} from 'ink'
+import {Box, Text, useApp, useInput, useWindowSize} from 'ink'
 import SelectInput, {type IndicatorProps, type ItemProps} from 'ink-select-input'
 import Spinner from 'ink-spinner'
 import {FramedInput} from './components/framed-input.js'
@@ -135,8 +135,9 @@ const HINTS: Record<Phase['name'], Array<[string, string]>> = {
 
 type AppProps = {
   options: ReturnType<typeof preferences>
-  optimizeOptions: ReturnType<typeof preferences>
-  preset?: Preset
+  optimizeOptions: OptimizeOptions
+  defaultPreset?: Preset
+  autoOptimize?: boolean
   initialUrl?: string
   clipboardUrl?: string
   initialThemeMode?: ThemeMode
@@ -159,15 +160,17 @@ export function App({initialThemeMode = 'auto', ...props}: AppProps) {
 function AppContent({
   options,
   optimizeOptions,
-  preset,
+  defaultPreset,
+  autoOptimize,
   initialUrl,
   clipboardUrl,
   onOutcome,
   cycleTheme,
 }: {
   options: ReturnType<typeof preferences>
-  optimizeOptions: ReturnType<typeof preferences>
-  preset?: Preset
+  optimizeOptions: OptimizeOptions
+  defaultPreset?: Preset
+  autoOptimize?: boolean
   initialUrl?: string
   clipboardUrl?: string
   onOutcome: (outcome: Outcome) => void
@@ -175,7 +178,7 @@ function AppContent({
 }) {
   const theme = useTheme()
   const {exit} = useApp()
-  const {stdout} = useStdout()
+  const windowSize = useWindowSize()
   const [url, setUrl] = useState(initialUrl ?? '')
   const [urlInput, setUrlInput] = useState('')
   const [history, setHistory] = useState(loadHistory)
@@ -188,11 +191,11 @@ function AppContent({
   const abortRef = useRef<AbortController | undefined>(undefined)
   const [phase, setPhase] = useState<Phase>(initialUrl ? {name: 'probing', status: 'warming up…'} : {name: 'input'})
 
-  const columns = stdout?.columns && stdout.columns > 0 ? stdout.columns : 80
+  const columns = windowSize.columns > 0 ? windowSize.columns : 80
   const boxWidth = Math.max(14, Math.min(64, columns - 6))
   const contentWidth = Math.max(10, Math.min(columns - 4, 78))
 
-  const presetIndex = presetItems.findIndex(item => item.value === (preset ?? 'balanced'))
+  const presetIndex = Math.max(0, presetItems.findIndex(item => item.value === (defaultPreset ?? 'balanced')))
   const showPresets = useCallback(() => {
     highlightRef.current = presetIndex
     setPhase({name: 'preset'})
@@ -232,13 +235,13 @@ function AppContent({
       }
       setChoices(items)
       highlightRef.current = 0
-      if (preset) showPresets()
+      if (autoOptimize) showPresets()
       else setPhase({name: 'picking'})
     } catch (error) {
       if (controller.signal.aborted) return
       setPhase({name: 'error', message: error instanceof Error ? error.message : String(error)})
     }
-  }, [options, preset, showPresets])
+  }, [options, autoOptimize, showPresets])
 
   useEffect(() => {
     if (initialUrl) void startProbe(initialUrl)
@@ -260,7 +263,7 @@ function AppContent({
   }, [resetToInput, url])
 
   const back = () => {
-    if (phase.name === 'preset' && info && !preset) {
+    if (phase.name === 'preset' && info && !autoOptimize) {
       highlightRef.current = 0
       setPhase({name: 'picking'})
     } else if (phase.name === 'probing' || phase.name === 'downloading' || phase.name === 'preset') cancelRun()
@@ -308,7 +311,7 @@ function AppContent({
     startJob(choices[item.value])
   }
   const handlePreset = (item: {value: Preset}) => {
-    startJob(directChoice({...optimizeOptions, height: 0, format: 'original'}), item.value)
+    startJob(directChoice({...options, height: 0, format: 'original'}), item.value)
   }
   const startJob = (choice: DownloadChoice, compression?: Preset) => {
     const controller = new AbortController()
@@ -468,7 +471,11 @@ function AppContent({
         <Box flexDirection="column" alignItems="center">
           <Text bold color={theme.primary}>{truncate(info?.title ?? path.basename(url), boxWidth)}</Text>
           <Text color={theme.gray}>
-            {optimizeOptions.height ? `Up to ${optimizeOptions.height}p` : 'Original resolution'} · MP4 · keeps original
+            {optimizeOptions.height ? `Up to ${optimizeOptions.height}p` : 'Original resolution'}
+            {' · '}
+            {optimizeOptions.hevc ? 'HEVC MP4' : 'MP4'}
+            {optimizeOptions.maxSize ? ` · ≤ ${formatBytes(optimizeOptions.maxSize)}` : ''}
+            {' · keeps original'}
           </Text>
           <Gap />
           <Panel title="Optimize" width={Math.min(40, boxWidth)}>

@@ -49,8 +49,8 @@ together on the command line. Batch mode processes each in order, prints
 completed paths to stdout and reports progress and errors on stderr.
 It continues after individual failures and exits nonzero if any failed.
 
-Use `--save` to persist format, resolution, output directory, and browser
-cookies in `~/.config/yoinks/preferences.json`. Pass `--cookies none` with
+Use `--save` to persist format, resolution, output directory, browser
+cookies, and compression preset in `~/.config/yoinks/preferences.json`. Pass `--cookies none` with
 `--save` to clear a saved browser. Saved choices come first in the
 interactive picker and apply automatically in batch mode. A resolution
 flag limits known heights, allowing sources with missing height metadata.
@@ -72,14 +72,19 @@ in the format picker. To skip the picker, use these commands.
 ```sh
 yoinks --optimize "My video.mov"
 yoinks --optimize --720p "My video.mov"
+yoinks --optimize --hevc "My video.mov"
+yoinks --max-size 25MB "My video.mov"
 yoinks --optimize --preset light "$url"
 yoinks --optimize --preset maximum one.mp4 two.mov
 ```
 
-**Balanced** is the default. **Light** favors quality and **Maximum** favors
-smaller files. All three use lossy H.264 video and AAC audio, keeping the
-first video and first audio track. On macOS, Yoinks tries VideoToolbox
-first and falls back to libx264. Local files only require FFmpeg.
+**Balanced** is the default (or your saved `--preset`). **Light** favors
+quality and **Maximum** favors smaller files. All three use lossy H.264
+video (or H.265 with `--hevc`) and AAC audio, keeping the first video and
+first audio track. On macOS, Yoinks tries VideoToolbox first and falls
+back to libx264/libx265. Pass `--max-size` (e.g. `25MB`, `10M`, `500KB`)
+for a two-pass encode targeting a specific size cap. Local files only
+require FFmpeg.
 
 Yoinks keeps the source resolution (rounded to even dimensions) unless
 you pass a height cap such as `--720p`. Saved download resolution limits

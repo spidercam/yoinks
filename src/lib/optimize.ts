@@ -2,18 +2,46 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import {publish} from './files.js'
 import {formatBytes} from './format.js'
-import {convertVideo, inspectStreams, type Conversion} from './quicktime.js'
+import {convertVideo, inspectStreams, runFfmpegPass, validateVideo, type Conversion} from './quicktime.js'
 
 export const presets = {
-  balanced: {label: 'Balanced · everyday use', crf: '24', quality: '50', audio: '128k'},
-  light: {label: 'Light · higher quality', crf: '20', quality: '62', audio: '160k'},
-  maximum: {label: 'Maximum · smallest size', crf: '30', quality: '35', audio: '96k'},
+  balanced: {label: 'Balanced · everyday use', crf: '24', hevcCrf: '28', quality: '50', hevcQuality: '55', audio: 128},
+  light: {label: 'Light · higher quality', crf: '20', hevcCrf: '24', quality: '62', hevcQuality: '65', audio: 160},
+  maximum: {label: 'Maximum · smallest size', crf: '30', hevcCrf: '34', quality: '35', hevcQuality: '40', audio: 96},
 }
 export type Preset = keyof typeof presets
 
+export type OptimizeOptions = {
+  output: string
+  height: number
+  hevc?: boolean
+  maxSize?: number
+}
+
+const SIZE_UNITS: Record<string, number> = {
+  '': 1,
+  b: 1,
+  k: 1024,
+  kb: 1024,
+  m: 1024 ** 2,
+  mb: 1024 ** 2,
+  g: 1024 ** 3,
+  gb: 1024 ** 3,
+}
+
+export function parseByteSize(input: string): number | undefined {
+  const match = /^(\d+(?:\.\d+)?)\s*(b|kb|k|mb|m|gb|g)?$/i.exec(input.trim())
+  if (!match) return undefined
+  const value = Number(match[1])
+  const unit = SIZE_UNITS[(match[2] ?? '').toLowerCase()]
+  if (!Number.isFinite(value) || value <= 0 || !unit) return undefined
+  const bytes = Math.round(value * unit)
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : undefined
+}
+
 export async function optimize(
   input: string, ffmpeg: string, preset: Preset,
-  options: {output: string; height: number},
+  options: OptimizeOptions,
   signal: AbortSignal, onProcessing: (progress?: Conversion) => void,
 ) {
   const source = path.resolve(input)
@@ -21,20 +49,82 @@ export async function optimize(
   if (!stat.isFile()) throw new Error(`Expected a video file: ${source}`)
   onProcessing()
   let duration = 0
-  await inspectStreams(ffmpeg, source, signal, seconds => { duration = seconds })
-  const {crf, quality, audio} = presets[preset]
+  const streams = await inspectStreams(ffmpeg, source, signal, seconds => { duration = seconds })
+  const config = presets[preset]
+  const hevc = Boolean(options.hevc)
   const height = options.height ? `min(ih,${options.height})` : 'ih'
-  const args = [
-    '-map', '0:V:0', '-map', '0:a:0?',
-    '-c:v', 'libx264', '-crf', crf, '-preset', 'medium', '-pix_fmt', 'yuv420p',
-    '-vf', `scale=-2:'trunc(${height}/2)*2'`,
-    '-c:a', 'aac', '-b:a', audio, '-movflags', '+faststart',
-  ]
+  const scaleFilter = `scale=-2:'trunc(${height}/2)*2'`
+
   await fs.mkdir(options.output, {recursive: true})
   const staging = await fs.mkdtemp(path.join(options.output, '.yoinks-'))
   const temp = path.join(staging, 'output.mp4')
   try {
-    await convertVideo(ffmpeg, source, temp, duration, args, quality, {signal, onProcessing})
+    if (options.maxSize) {
+      if (!duration || duration <= 0) throw new Error('Cannot target file size without a readable video duration.')
+      // Leave 6% headroom for MP4 container overhead and rate-control variance.
+      const totalBps = Math.floor((options.maxSize * 8 * 0.94) / duration)
+      let audioKbps = streams.audio ? config.audio : 0
+      if (audioKbps > 0 && audioKbps * 1000 > totalBps * 0.25) {
+        audioKbps = Math.max(32, Math.floor((totalBps * 0.2) / 1000))
+      }
+      const videoBps = totalBps - audioKbps * 1000
+      if (videoBps < 32_000) {
+        throw new Error(`Target size ${formatBytes(options.maxSize)} is too small for this video duration.`)
+      }
+      const maxrate = Math.round(videoBps * 1.5)
+      const bufsize = videoBps * 2
+      const nullOut = process.platform === 'win32' ? 'NUL' : '/dev/null'
+      const passLog = path.join(staging, 'ffmpeg2pass')
+      const codec = hevc ? 'libx265' : 'libx264'
+      const baseVideo = [
+        '-map', '0:V:0',
+        '-c:v', codec, '-b:v', String(videoBps), '-maxrate', String(maxrate), '-bufsize', String(bufsize),
+        '-preset', 'medium', '-pix_fmt', 'yuv420p',
+        '-vf', scaleFilter,
+        ...(hevc ? ['-tag:v', 'hvc1'] : []),
+      ]
+      const pass1Args = [
+        ...baseVideo,
+        ...(hevc ? ['-x265-params', `pass=1:stats=${passLog}.log:log-level=error`] : ['-pass', '1', '-passlogfile', passLog]),
+        '-an', '-f', 'null',
+      ]
+      const pass2Args = [
+        ...baseVideo,
+        ...(hevc ? ['-x265-params', `pass=2:stats=${passLog}.log:log-level=error`] : ['-pass', '2', '-passlogfile', passLog]),
+        '-map', '0:a:0?',
+        ...(audioKbps > 0 ? ['-c:a', 'aac', '-b:a', `${audioKbps}k`] : ['-an']),
+        '-movflags', '+faststart',
+      ]
+      await runFfmpegPass(ffmpeg, source, nullOut, duration, pass1Args, {
+        signal,
+        onProcessing: p => onProcessing(p ? {
+          fraction: p.fraction * 0.5,
+          speed: p.speed,
+          eta: Math.round(p.eta + duration / p.speed),
+        } : undefined),
+      })
+      await runFfmpegPass(ffmpeg, source, temp, duration, pass2Args, {
+        signal,
+        onProcessing: p => onProcessing(p ? {
+          fraction: 0.5 + p.fraction * 0.5,
+          speed: p.speed,
+          eta: p.eta,
+        } : undefined),
+      })
+      await validateVideo(ffmpeg, temp, signal)
+    } else {
+      const args = [
+        '-map', '0:V:0', '-map', '0:a:0?',
+        '-c:v', hevc ? 'libx265' : 'libx264',
+        '-crf', hevc ? config.hevcCrf : config.crf,
+        '-preset', 'medium', '-pix_fmt', 'yuv420p',
+        ...(hevc ? ['-x265-params', 'log-level=error'] : []),
+        '-vf', scaleFilter,
+        ...(hevc ? ['-tag:v', 'hvc1'] : []),
+        '-c:a', 'aac', '-b:a', `${config.audio}k`, '-movflags', '+faststart',
+      ]
+      await convertVideo(ffmpeg, source, temp, duration, args, hevc ? config.hevcQuality : config.quality, {signal, onProcessing})
+    }
     const {size} = await fs.stat(temp)
     signal.throwIfAborted()
     const sizes = `${formatBytes(stat.size)} → ${formatBytes(size)}`

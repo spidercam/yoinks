@@ -1,4 +1,4 @@
-import {optimize, type Preset} from './optimize.js'
+import {optimize, type OptimizeOptions, type Preset} from './optimize.js'
 import {isProbablyUrl} from './platforms.js'
 import {localFile} from './local.js'
 import {execFileSync} from 'node:child_process'
@@ -22,14 +22,15 @@ export async function doctor() {
   console.log(ffmpeg, execFileSync(ffmpeg, ['-version'], {encoding: 'utf8'}).split('\n')[0])
   if (process.platform === 'darwin') {
     const encoders = execFileSync(ffmpeg, ['-hide_banner', '-encoders'], {encoding: 'utf8'})
-    console.log('VideoToolbox encoder listed:', encoders.includes('h264_videotoolbox'))
+    console.log('VideoToolbox H.264 encoder listed:', encoders.includes('h264_videotoolbox'))
+    console.log('VideoToolbox HEVC encoder listed:', encoders.includes('hevc_videotoolbox'))
   }
 }
 
 export async function batch(
   urls: string[],
   options: ReturnType<typeof preferences>,
-  opts?: {playlist?: boolean; optimize?: Preset},
+  opts?: {playlist?: boolean; optimize?: Preset; optimizeOptions?: OptimizeOptions},
 ) {
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -50,11 +51,14 @@ export async function batch(
     const ffmpegLocation = await findFfmpeg()
     if (!ffmpegLocation) throw new Error('Missing FFmpeg')
     const choice = directChoice(opts?.optimize ? {...options, format: 'original', height: 0} : options)
+    const optSettings: OptimizeOptions = opts?.optimizeOptions ?? {output: options.output, height: 0}
+    const localPreset: Preset = opts?.optimize ?? options.preset ?? 'balanced'
     for (const [index, url] of urls.entries()) {
       if (controller.signal.aborted) break
-      console.error(`[${index + 1}/${urls.length}] ${opts?.optimize ?? choice.label}${opts?.playlist ? ' · playlist' : ''}`)
+      const remote = isProbablyUrl(url)
+      const label = !remote ? localPreset : (opts?.optimize ?? choice.label)
+      console.error(`[${index + 1}/${urls.length}] ${label}${remote && opts?.playlist ? ' · playlist' : ''}`)
       try {
-        const remote = isProbablyUrl(url)
         if (remote) ytdlp ||= await ensureYtDlp(console.error, controller.signal)
         const files = !remote ? [localFile(url) ?? url] : await downloadAll(
           {
@@ -85,7 +89,7 @@ export async function batch(
             console.log(file)
             continue
           }
-          const result = await optimize(file, ffmpegLocation, opts?.optimize ?? 'balanced', options, controller.signal,
+          const result = await optimize(file, ffmpegLocation, localPreset, optSettings, controller.signal,
             p => writeInline(p ? `${Math.round(p.fraction * 100)}% ${conversionLabel(p)}` : 'Optimizing…'))
           finishInline()
           console.error(result.summary)

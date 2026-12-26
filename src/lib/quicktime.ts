@@ -198,59 +198,69 @@ type ConversionOptions = {
   signal?: AbortSignal
 }
 
+export async function runFfmpegPass(
+  ffmpegCmd: string, filepath: string, outPath: string, duration: number,
+  args: string[], opts?: ConversionOptions,
+) {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(
+      ffmpegCmd,
+      ['-nostdin', '-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-i', filepath, ...args, outPath],
+      {signal: opts?.signal},
+    )
+    opts?.onSpawn?.(child)
+    let elapsed = 0
+    createInterface({input: child.stdout}).on('line', line => {
+      const [key, value] = line.split('=')
+      if (key === 'out_time_us') elapsed = Number(value) / 1e6
+      if (key !== 'speed' || !duration || !Number.isFinite(elapsed)) return
+      const speed = parseFloat(value)
+      if (speed > 0) opts?.onProcessing?.({
+        fraction: Math.max(0, Math.min(1, elapsed / duration)),
+        speed, eta: Math.round(Math.max(0, duration - elapsed) / speed),
+      })
+    })
+
+    let stderr = ''
+    child.stderr.on('data', chunk => (stderr += chunk.toString()))
+    child.on('error', error => {
+      opts?.onSpawn?.(undefined)
+      reject(error)
+    })
+    child.on('close', code => {
+      opts?.onSpawn?.(undefined)
+      if (opts?.signal?.aborted) {
+        reject(new Error('Download cancelled.'))
+        return
+      }
+      if (code === 0) {
+        resolve()
+      } else {
+        const detail = stderr.trim().split('\n').at(-1)
+        reject(new Error(detail || `ffmpeg failed with exit code ${code}.`))
+      }
+    })
+  })
+}
+
 export async function convertVideo(
   ffmpegCmd: string, filepath: string, tempPath: string, duration: number,
   argsForVideo: string[], hardwareQuality: string, opts?: ConversionOptions,
 ) {
   const convert = async (args: string[]) => {
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(
-        ffmpegCmd,
-        ['-nostdin', '-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-i', filepath, ...args, tempPath],
-        {signal: opts?.signal},
-      )
-      opts?.onSpawn?.(child)
-      let elapsed = 0
-      createInterface({input: child.stdout}).on('line', line => {
-        const [key, value] = line.split('=')
-        if (key === 'out_time_us') elapsed = Number(value) / 1e6
-        if (key !== 'speed' || !duration || !Number.isFinite(elapsed)) return
-        const speed = parseFloat(value)
-        if (speed > 0) opts?.onProcessing?.({
-          fraction: Math.max(0, Math.min(1, elapsed / duration)),
-          speed, eta: Math.round(Math.max(0, duration - elapsed) / speed),
-        })
-      })
-
-      let stderr = ''
-      child.stderr.on('data', chunk => (stderr += chunk.toString()))
-      child.on('error', error => {
-        opts?.onSpawn?.(undefined)
-        reject(error)
-      })
-      child.on('close', code => {
-        opts?.onSpawn?.(undefined)
-        if (opts?.signal?.aborted) {
-          reject(new Error('Download cancelled.'))
-          return
-        }
-        if (code === 0) {
-          resolve()
-        } else {
-          const detail = stderr.trim().split('\n').at(-1)
-          reject(new Error(detail || `ffmpeg failed with exit code ${code}.`))
-        }
-      })
-    })
-
+    await runFfmpegPass(ffmpegCmd, filepath, tempPath, duration, args, opts)
     await validateVideo(ffmpegCmd, tempPath, opts?.signal)
   }
 
-  const encoder = argsForVideo.indexOf('libx264')
-  if (process.platform === 'darwin' && encoder >= 0) {
+  const h264Index = argsForVideo.indexOf('libx264')
+  const hevcIndex = argsForVideo.indexOf('libx265')
+  const encoder = h264Index >= 0 ? h264Index : hevcIndex
+  const vfIndex = argsForVideo.indexOf('-vf')
+  if (process.platform === 'darwin' && encoder >= 0 && vfIndex > encoder) {
     const hardware = [...argsForVideo]
-    hardware.splice(encoder, hardware.indexOf('-vf') - encoder,
-      'h264_videotoolbox', '-allow_sw', '0', '-q:v', hardwareQuality, '-pix_fmt', 'yuv420p')
+    const vtEncoder = argsForVideo[encoder] === 'libx265' ? 'hevc_videotoolbox' : 'h264_videotoolbox'
+    hardware.splice(encoder, vfIndex - encoder,
+      vtEncoder, '-allow_sw', '0', '-q:v', hardwareQuality, '-pix_fmt', 'yuv420p')
     try {
       await convert(hardware)
     } catch {

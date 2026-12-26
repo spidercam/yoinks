@@ -1,5 +1,5 @@
 import {localFile} from './local.js'
-import {presets, type Preset} from './optimize.js'
+import {parseByteSize, presets, type Preset} from './optimize.js'
 import {isThemeMode, type ThemeMode} from '../theme.js'
 
 import {isProbablyUrl} from './platforms.js'
@@ -9,10 +9,13 @@ export type Preferences = {
   height?: number
   output?: string
   cookies?: string
+  preset?: Preset
 }
 
 export type CliArgs = Preferences & {
   optimize?: Preset
+  hevc?: boolean
+  maxSize?: number
   urls?: string[]
   command?: 'doctor' | 'update'
   playlist?: boolean
@@ -41,10 +44,22 @@ export function parseArgs(args: string[]): CliArgs {
     } else if (arg === '--optimize') {
       result.optimize ??= 'balanced'
       result.direct = true
+    } else if (arg === '--hevc') {
+      result.hevc = true
+      result.optimize ??= 'balanced'
+      result.direct = true
+    } else if (arg === '--max-size' || arg.startsWith('--max-size=')) {
+      const value = arg === '--max-size' ? args[++index] : arg.slice('--max-size='.length)
+      const bytes = value ? parseByteSize(value) : undefined
+      if (!bytes) return {...result, error: '--max-size needs a size like 25MB, 10M, or 500KB'}
+      result.maxSize = bytes
+      result.optimize ??= 'balanced'
+      result.direct = true
     } else if (arg === '--preset' || arg.startsWith('--preset=')) {
       const value = arg === '--preset' ? args[++index] : arg.slice('--preset='.length)
       if (!value || !Object.hasOwn(presets, value))
         return {...result, error: '--preset needs light, balanced, or maximum'}
+      result.preset = value as Preset
       result.optimize = value as Preset
       result.direct = true
     } else if (arg === '--save') {
@@ -99,7 +114,6 @@ export function parseArgs(args: string[]): CliArgs {
   if (local.length && result.playlist) return {...result, error: '--playlist requires URLs'}
   if ((local.length || result.optimize) && (result.format === 'audio' || result.format === 'original'))
     return {...result, error: 'optimization requires MP4 video'}
-  if (local.length && (result.direct || positional.length > 1)) result.optimize ??= 'balanced'
   if (positional.length > 1) result.urls = positional
   result.initialUrl = positional[0]
   return result

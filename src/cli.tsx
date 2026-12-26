@@ -37,6 +37,8 @@ const HELP = `
 
     --optimize      compress files or downloads, keeping originals
     --preset NAME   light, balanced (default), or maximum (implies --optimize)
+    --hevc          use HEVC (H.265) for smaller optimized MP4s (implies --optimize)
+    --max-size SIZE target a maximum file size like 25MB (implies --optimize)
     --best          best available resolution
     --1080p         cap height (also --720p, --2160p, etc.)
     --mp4           QuickTime-compatible video (default)
@@ -45,7 +47,7 @@ const HELP = `
     --output DIR    destination (default ~/Downloads)
     --cookies NAME  read browser cookies (safari, chrome, firefox, or none)
     --playlist      download an entire playlist instead of a single video
-    --save          remember output, format, resolution, and cookies
+    --save          remember output, format, resolution, cookies, and preset
     --doctor        check dependencies and paths
     --update        update spidercam/yoinks and yt-dlp
 
@@ -90,7 +92,8 @@ async function run() {
     console.log('Saved preferences', options)
     return
   }
-  const optimizeOptions = {...options, height: args.height ?? 0}
+  const optimizeOptions = {output: options.output, height: args.height ?? 0, hevc: args.hevc, maxSize: args.maxSize}
+  const activeOptimize = args.optimize ? (args.preset ?? options.preset ?? args.optimize) : undefined
   const urls = args.urls ?? (args.initialUrl ? [args.initialUrl] : [])
   if (!process.stdin.isTTY && !urls.length) {
     let input = ''
@@ -99,8 +102,7 @@ async function run() {
     if (!urls.length || (!args.optimize && !urls.every(isProbablyUrl))) throw new Error('Expected HTTP(S) URLs on stdin.')
   }
   if (urls.length && (args.direct || urls.length > 1 || !process.stdin.isTTY || !process.stdout.isTTY)) {
-    return batch(urls, args.optimize || urls.some(u => !isProbablyUrl(u)) ? optimizeOptions : options,
-      {playlist: args.playlist, optimize: args.optimize})
+    return batch(urls, options, {playlist: args.playlist, optimize: activeOptimize, optimizeOptions})
   }
   const initialUrl = args.initialUrl
   const initialThemeMode = args.themeMode ?? 'auto'
@@ -138,7 +140,8 @@ async function run() {
     <App
       options={options}
       optimizeOptions={optimizeOptions}
-      preset={args.optimize}
+      defaultPreset={args.preset ?? options.preset}
+      autoOptimize={Boolean(activeOptimize)}
       initialUrl={initialUrl}
       clipboardUrl={clipboardUrl}
       initialThemeMode={initialThemeMode}
@@ -151,7 +154,7 @@ async function run() {
   await waitUntilExit()
 
   if (isTTY) leaveAltScreen()
-  if (outcome.urls) return batch(outcome.urls, args.optimize ? optimizeOptions : options, {optimize: args.optimize})
+  if (outcome.urls) return batch(outcome.urls, options, {optimize: activeOptimize, optimizeOptions})
   if (outcome.filepath) {
     if (outcome.summary) console.error(outcome.summary)
     console.log(`✓ yoinked → ${outcome.filepath}`)

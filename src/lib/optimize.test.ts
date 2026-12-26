@@ -7,7 +7,7 @@ import test from 'node:test'
 import {pathToFileURL} from 'node:url'
 import {parseArgs} from './args.js'
 import {localFile} from './local.js'
-import {optimize} from './optimize.js'
+import {optimize, parseByteSize} from './optimize.js'
 import {findFfmpeg} from './ytdlp.js'
 
 test('optimization accepts paths as single arguments and validates presets and formats', () => {
@@ -19,9 +19,31 @@ test('optimization accepts paths as single arguments and validates presets and f
   assert.equal(args.height, 720)
   assert.equal(parseArgs(['--preset', 'light', '--optimize', url]).optimize, 'light')
   assert.equal(parseArgs(['--preset=maximum', url]).direct, true)
-  for (const flag of ['--preset', '--preset=fast', '--audio', '--original']) {
+  for (const flag of ['--preset', '--preset=fast', '--audio', '--original', '--max-size', '--max-size=0MB', '--max-size=abc']) {
     assert.ok(parseArgs(['--optimize', url, flag]).error)
   }
+  const hevcArgs = parseArgs(['--hevc', url])
+  assert.equal(hevcArgs.hevc, true)
+  assert.equal(hevcArgs.optimize, 'balanced')
+  assert.equal(hevcArgs.direct, true)
+  const maxSizeArgs = parseArgs(['--max-size', '25MB', url])
+  assert.equal(maxSizeArgs.maxSize, 25 * 1024 * 1024)
+  assert.equal(maxSizeArgs.optimize, 'balanced')
+  assert.equal(parseArgs(['--max-size=500KB', url]).maxSize, 500 * 1024)
+  assert.equal(parseByteSize('1.5GB'), Math.round(1.5 * 1024 ** 3))
+  assert.equal(parseByteSize('0'), undefined)
+  assert.equal(parseByteSize('-5MB'), undefined)
+})
+
+test('mixed URL and local file arguments do not force optimization on remote URLs', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-mixed-'))
+  t.after(() => fs.rm(dir, {recursive: true, force: true}))
+  const file = path.join(dir, 'clip.mp4')
+  await fs.writeFile(file, '')
+  const mixed = parseArgs(['https://example.com/video', file])
+  assert.equal(mixed.error, undefined)
+  assert.deepEqual(mixed.urls, ['https://example.com/video', file])
+  assert.equal(mixed.optimize, undefined)
 })
 
 test('terminal drops accept quotes, escaped spaces and file URLs', async t => {
@@ -64,4 +86,19 @@ test('compression caps height, preserves existing files and cleans up after fail
   assert.equal(skipped.filepath, tiny)
   assert.match(skipped.summary, /kept original only/)
   assert.equal((await fs.readdir(output)).length, 4)
+
+  const hevcResult = await optimize(source, ffmpeg, 'balanced', {output, height: 180, hevc: true},
+    new AbortController().signal, () => {})
+  const hevcProbe = spawnSync(ffmpeg, ['-hide_banner', '-i', hevcResult.filepath], {encoding: 'utf8'})
+  assert.match(hevcProbe.stderr, /Video: hevc.*hvc1.*320x180/)
+
+  const maxTarget = 120 * 1024
+  const maxSizeResult = await optimize(source, ffmpeg, 'balanced', {output, height: 180, maxSize: maxTarget},
+    new AbortController().signal, () => {})
+  assert.ok((await fs.stat(maxSizeResult.filepath)).size <= maxTarget)
+  await assert.rejects(
+    optimize(source, ffmpeg, 'balanced', {output, height: 180, maxSize: 1024},
+      new AbortController().signal, () => {}),
+    /too small/,
+  )
 })

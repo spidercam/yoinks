@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type {CliArgs, Preferences} from './args.js'
+import {presets, type Preset} from './optimize.js'
 import type {DownloadChoice} from './ytdlp.js'
 
 export function preferences(args: CliArgs, file = path.join(os.homedir(), '.config/yoinks/preferences.json')) {
@@ -9,17 +10,20 @@ export function preferences(args: CliArgs, file = path.join(os.homedir(), '.conf
   const rawCookies = args.cookies !== undefined
     ? (args.cookies === 'none' || args.cookies === 'off' ? undefined : args.cookies)
     : saved.cookies
-  const options: {output: string; format: 'mp4' | 'original' | 'audio'; height: number; cookies?: string} = {
+  const rawPreset = args.preset ?? saved.preset
+  const options: {output: string; format: 'mp4' | 'original' | 'audio'; height: number; cookies?: string; preset?: Preset} = {
     output: path.resolve(args.output ?? saved.output ?? path.join(os.homedir(), 'Downloads')),
     format: args.format ?? (args.height !== undefined && saved.format === 'audio' ? 'mp4' : saved.format ?? 'mp4'),
     height: args.height ?? saved.height ?? 0,
     ...(rawCookies !== undefined ? {cookies: rawCookies} : {}),
+    ...(rawPreset !== undefined ? {preset: rawPreset} : {}),
   }
   if (
     !['mp4', 'original', 'audio'].includes(options.format) ||
     !Number.isSafeInteger(options.height) ||
     options.height < 0 ||
-    (options.cookies !== undefined && (typeof options.cookies !== 'string' || !options.cookies || /\s/.test(options.cookies)))
+    (options.cookies !== undefined && (typeof options.cookies !== 'string' || !options.cookies || /\s/.test(options.cookies))) ||
+    (options.preset !== undefined && !Object.hasOwn(presets, options.preset))
   )
     throw new Error(`Invalid preferences in ${file}`)
   if (args.save) {
