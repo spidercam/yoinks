@@ -1,3 +1,6 @@
+import {optimize, type Preset} from './optimize.js'
+import {isProbablyUrl} from './platforms.js'
+import {localFile} from './local.js'
 import {execFileSync} from 'node:child_process'
 import {downloadAll, ensureYtDlp, findFfmpeg} from './ytdlp.js'
 import {directChoice, type preferences} from './options.js'
@@ -26,7 +29,7 @@ export async function doctor() {
 export async function batch(
   urls: string[],
   options: ReturnType<typeof preferences>,
-  opts?: {playlist?: boolean},
+  opts?: {playlist?: boolean; optimize?: Preset},
 ) {
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -43,15 +46,17 @@ export async function batch(
     wroteInline = false
   }
   try {
-    const ytdlp = await ensureYtDlp(console.error, controller.signal)
+    let ytdlp = ''
     const ffmpegLocation = await findFfmpeg()
     if (!ffmpegLocation) throw new Error('Missing FFmpeg')
-    const choice = directChoice(options)
+    const choice = directChoice(opts?.optimize ? {...options, format: 'original', height: 0} : options)
     for (const [index, url] of urls.entries()) {
       if (controller.signal.aborted) break
-      console.error(`[${index + 1}/${urls.length}] ${choice.label}${opts?.playlist ? ' · playlist' : ''}`)
+      console.error(`[${index + 1}/${urls.length}] ${opts?.optimize ?? choice.label}${opts?.playlist ? ' · playlist' : ''}`)
       try {
-        const files = await downloadAll(
+        const remote = isProbablyUrl(url)
+        if (remote) ytdlp ||= await ensureYtDlp(console.error, controller.signal)
+        const files = !remote ? [localFile(url) ?? url] : await downloadAll(
           {
             url,
             choice,
@@ -74,8 +79,18 @@ export async function batch(
           controller.signal,
         )
         finishInline()
-        for (const file of files) console.log(file)
-        addToHistory(url)
+        if (remote) addToHistory(url)
+        for (const file of files) {
+          if (!opts?.optimize && remote) {
+            console.log(file)
+            continue
+          }
+          const result = await optimize(file, ffmpegLocation, opts?.optimize ?? 'balanced', options, controller.signal,
+            p => writeInline(p ? `${Math.round(p.fraction * 100)}% ${conversionLabel(p)}` : 'Optimizing…'))
+          finishInline()
+          console.error(result.summary)
+          console.log(result.filepath)
+        }
       } catch (error) {
         finishInline()
         console.error(error instanceof Error ? error.message : String(error))

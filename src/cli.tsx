@@ -21,7 +21,9 @@ const HELP = `
   yoinks — yoink any video. paste. yoink. done.
 
   Usage
-    $ yoinks [url]
+    $ yoinks [url or file]
+    $ yoinks --optimize "My video.mov" --720p
+    $ yoinks --optimize --preset maximum https://example.com/video.mp4
 
   Examples
     $ yoinks https://youtu.be/dQw4w9WgXcQ
@@ -33,6 +35,8 @@ const HELP = `
     -h, --help      show this help
     -v, --version   show version
 
+    --optimize      compress files or downloads, keeping originals
+    --preset NAME   light, balanced (default), or maximum (implies --optimize)
     --best          best available resolution
     --1080p         cap height (also --720p, --2160p, etc.)
     --mp4           QuickTime-compatible video (default)
@@ -86,15 +90,17 @@ async function run() {
     console.log('Saved preferences', options)
     return
   }
+  const optimizeOptions = {...options, height: args.height ?? 0}
   const urls = args.urls ?? (args.initialUrl ? [args.initialUrl] : [])
   if (!process.stdin.isTTY && !urls.length) {
     let input = ''
     for await (const chunk of process.stdin) input += chunk
-    urls.push(...input.split(/\s+/).filter(Boolean))
-    if (!urls.length || !urls.every(isProbablyUrl)) throw new Error('Expected HTTP(S) URLs on stdin.')
+    urls.push(...input.split(args.optimize ? /\r?\n/ : /\s+/).filter(Boolean))
+    if (!urls.length || (!args.optimize && !urls.every(isProbablyUrl))) throw new Error('Expected HTTP(S) URLs on stdin.')
   }
   if (urls.length && (args.direct || urls.length > 1 || !process.stdin.isTTY || !process.stdout.isTTY)) {
-    return batch(urls, options, {playlist: args.playlist})
+    return batch(urls, args.optimize || urls.some(u => !isProbablyUrl(u)) ? optimizeOptions : options,
+      {playlist: args.playlist, optimize: args.optimize})
   }
   const initialUrl = args.initialUrl
   const initialThemeMode = args.themeMode ?? 'auto'
@@ -131,6 +137,8 @@ async function run() {
   const {waitUntilExit} = render(
     <App
       options={options}
+      optimizeOptions={optimizeOptions}
+      preset={args.optimize}
       initialUrl={initialUrl}
       clipboardUrl={clipboardUrl}
       initialThemeMode={initialThemeMode}
@@ -143,8 +151,9 @@ async function run() {
   await waitUntilExit()
 
   if (isTTY) leaveAltScreen()
-  if (outcome.urls) return batch(outcome.urls, options)
+  if (outcome.urls) return batch(outcome.urls, args.optimize ? optimizeOptions : options, {optimize: args.optimize})
   if (outcome.filepath) {
+    if (outcome.summary) console.error(outcome.summary)
     console.log(`✓ yoinked → ${outcome.filepath}`)
   }
 }

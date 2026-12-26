@@ -63,6 +63,34 @@ first and falls back to libx264. Conversion progress uses FFmpeg's reported
 duration and speed when available. Video validation decodes the first frame.
 Existing files are preserved with numbered names for new downloads.
 
+## Compress videos
+
+Drag a local video into the Yoinks input box or run `yoinks "My video.mov"`
+to open the compression picker. For a link, choose **Download & optimize…**
+in the format picker. To skip the picker, use these commands.
+
+```sh
+yoinks --optimize "My video.mov"
+yoinks --optimize --720p "My video.mov"
+yoinks --optimize --preset light "$url"
+yoinks --optimize --preset maximum one.mp4 two.mov
+```
+
+**Balanced** is the default. **Light** favors quality and **Maximum** favors
+smaller files. All three use lossy H.264 video and AAC audio, keeping the
+first video and first audio track. On macOS, Yoinks tries VideoToolbox
+first and falls back to libx264. Local files only require FFmpeg.
+
+Yoinks keeps the source resolution (rounded to even dimensions) unless
+you pass a height cap such as `--720p`. Saved download resolution limits
+do not apply. For links, Yoinks downloads the best original first.
+
+The original stays in place. Yoinks saves a numbered, collision-safe
+`.optimized.mp4` copy in your output directory (normally `~/Downloads`,
+or use `--output DIR`). It reports both sizes and the percentage saved.
+If the copy is no smaller, Yoinks discards it and returns the original
+path. With `--optimize`, piped input accepts one file or URL per line.
+
 ## Usage
 
 ```sh

@@ -1,3 +1,5 @@
+import {localFile} from './local.js'
+import {presets, type Preset} from './optimize.js'
 import {isThemeMode, type ThemeMode} from '../theme.js'
 
 import {isProbablyUrl} from './platforms.js'
@@ -10,6 +12,7 @@ export type Preferences = {
 }
 
 export type CliArgs = Preferences & {
+  optimize?: Preset
   urls?: string[]
   command?: 'doctor' | 'update'
   playlist?: boolean
@@ -35,6 +38,15 @@ export function parseArgs(args: string[]): CliArgs {
     } else if (arg === '--doctor' || arg === '--update') {
       if (args.length !== 1) return {...result, error: 'use this command alone'}
       result.command = arg === '--doctor' ? 'doctor' : 'update'
+    } else if (arg === '--optimize') {
+      result.optimize ??= 'balanced'
+      result.direct = true
+    } else if (arg === '--preset' || arg.startsWith('--preset=')) {
+      const value = arg === '--preset' ? args[++index] : arg.slice('--preset='.length)
+      if (!value || !Object.hasOwn(presets, value))
+        return {...result, error: '--preset needs light, balanced, or maximum'}
+      result.optimize = value as Preset
+      result.direct = true
     } else if (arg === '--save') {
       result.save = true
     } else if (arg === '--playlist') {
@@ -74,12 +86,20 @@ export function parseArgs(args: string[]): CliArgs {
     } else if (arg.startsWith('-')) {
       return {...result, error: `unknown option “${arg}”`}
     } else {
-      positional.push(...arg.trim().split(/\s+/))
+      const parts = arg.trim().split(/\s+/)
+      if (parts.every(isProbablyUrl)) positional.push(...parts)
+      else positional.push(localFile(arg) ?? arg)
     }
   }
 
   if (result.format === 'audio' && result.height !== undefined) return {...result, error: 'audio has no resolution'}
-  if (positional.some(url => !isProbablyUrl(url))) return {...result, error: 'expected HTTP(S) URLs'}
+  const local = positional.filter(input => !isProbablyUrl(input))
+  if (!result.optimize && local.some(input => !localFile(input)))
+    return {...result, error: 'expected HTTP(S) URLs or existing video files'}
+  if (local.length && result.playlist) return {...result, error: '--playlist requires URLs'}
+  if ((local.length || result.optimize) && (result.format === 'audio' || result.format === 'original'))
+    return {...result, error: 'optimization requires MP4 video'}
+  if (local.length && (result.direct || positional.length > 1)) result.optimize ??= 'balanced'
   if (positional.length > 1) result.urls = positional
   result.initialUrl = positional[0]
   return result

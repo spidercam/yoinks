@@ -180,7 +180,7 @@ export async function inspectStreams(
   const duration = /Duration: (\d+):(\d+):([\d.]+)/.exec(stderr)
   if (duration) onDuration?.(+duration[1] * 3600 + +duration[2] * 60 + +duration[3])
   const streams = parseFfmpegStreams(stderr)
-  if (!streams.video) throw new Error('No readable video stream. The download may be corrupt.')
+  if (!streams.video) throw new Error('No readable video stream. The file may be corrupt.')
   return streams
 }
 
@@ -192,39 +192,21 @@ export async function validateVideo(cmd: string, file: string, signal?: AbortSig
     '-i', file, '-map', '0:V:0', '-frames:v', '1', '-f', 'null', '-'], {signal})
 }
 
-export async function ensureQuickTimeCompatible(
-  filepath: string,
-  ffmpegCmd: string | undefined,
-  opts?: {
-    onProcessing?: (progress?: Conversion) => void
-    onSpawn?: (child: ChildProcess | undefined) => void
-    signal?: AbortSignal
-  },
-): Promise<string> {
-  if (!ffmpegCmd) {
-    throw new Error('ffmpeg is required to produce a QuickTime-compatible MP4.')
-  }
+type ConversionOptions = {
+  onProcessing?: (progress?: Conversion) => void
+  onSpawn?: (child: ChildProcess | undefined) => void
+  signal?: AbortSignal
+}
 
-  let duration = 0
-  const streams = await inspectStreams(ffmpegCmd, filepath, opts?.signal, seconds => { duration = seconds })
-  const plan = planQuickTimeConversion(filepath, streams)
-
-  if (plan.action === 'none') {
-    await validateVideo(ffmpegCmd, filepath, opts?.signal)
-    return filepath
-  }
-
-  opts?.onProcessing?.()
-
-  const dir = path.dirname(plan.targetPath)
-  const stem = path.basename(plan.targetPath, '.mp4')
-  const tempPath = path.join(dir, `.${stem}.yoinks-qt-${process.pid}-${Date.now()}.mp4`)
-
+export async function convertVideo(
+  ffmpegCmd: string, filepath: string, tempPath: string, duration: number,
+  argsForVideo: string[], hardwareQuality: string, opts?: ConversionOptions,
+) {
   const convert = async (args: string[]) => {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(
         ffmpegCmd,
-        ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-i', filepath, ...args, tempPath],
+        ['-nostdin', '-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-i', filepath, ...args, tempPath],
         {signal: opts?.signal},
       )
       opts?.onSpawn?.(child)
@@ -264,21 +246,48 @@ export async function ensureQuickTimeCompatible(
     await validateVideo(ffmpegCmd, tempPath, opts?.signal)
   }
 
-  try {
-    const encoder = plan.ffmpegArgs.indexOf('libx264')
-    if (process.platform === 'darwin' && encoder >= 0) {
-      const hardware = [...plan.ffmpegArgs]
-      hardware.splice(encoder, hardware.indexOf('-vf') - encoder,
-        'h264_videotoolbox', '-allow_sw', '0', '-q:v', '65', '-pix_fmt', 'yuv420p')
-      try {
-        await convert(hardware)
-      } catch {
-        opts?.signal?.throwIfAborted()
-        await convert(plan.ffmpegArgs)
-      }
-    } else {
-      await convert(plan.ffmpegArgs)
+  const encoder = argsForVideo.indexOf('libx264')
+  if (process.platform === 'darwin' && encoder >= 0) {
+    const hardware = [...argsForVideo]
+    hardware.splice(encoder, hardware.indexOf('-vf') - encoder,
+      'h264_videotoolbox', '-allow_sw', '0', '-q:v', hardwareQuality, '-pix_fmt', 'yuv420p')
+    try {
+      await convert(hardware)
+    } catch {
+      opts?.signal?.throwIfAborted()
+      await convert(argsForVideo)
     }
+  } else {
+    await convert(argsForVideo)
+  }
+}
+
+export async function ensureQuickTimeCompatible(
+  filepath: string,
+  ffmpegCmd: string | undefined,
+  opts?: ConversionOptions,
+): Promise<string> {
+  if (!ffmpegCmd) {
+    throw new Error('ffmpeg is required to produce a QuickTime-compatible MP4.')
+  }
+
+  let duration = 0
+  const streams = await inspectStreams(ffmpegCmd, filepath, opts?.signal, seconds => { duration = seconds })
+  const plan = planQuickTimeConversion(filepath, streams)
+
+  if (plan.action === 'none') {
+    await validateVideo(ffmpegCmd, filepath, opts?.signal)
+    return filepath
+  }
+
+  opts?.onProcessing?.()
+
+  const dir = path.dirname(plan.targetPath)
+  const stem = path.basename(plan.targetPath, '.mp4')
+  const tempPath = path.join(dir, `.${stem}.yoinks-qt-${process.pid}-${Date.now()}.mp4`)
+
+  try {
+    await convertVideo(ffmpegCmd, filepath, tempPath, duration, plan.ffmpegArgs, '65', opts)
     opts?.signal?.throwIfAborted()
     if (plan.targetPath === filepath) {
       await fs.rename(tempPath, filepath)
