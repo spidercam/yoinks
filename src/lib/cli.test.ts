@@ -3,7 +3,7 @@ import {execFileSync, spawn, spawnSync} from 'node:child_process'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import test, {type TestContext} from 'node:test'
+import test, {describe, type TestContext} from 'node:test'
 import {findFfmpeg} from './ytdlp.js'
 
 async function sandbox(t: TestContext) {
@@ -11,16 +11,22 @@ async function sandbox(t: TestContext) {
   t.after(() => fs.rm(home, {recursive: true, force: true}))
   const output = path.join(home, 'my downloads')
   const cli = path.resolve('dist/cli.js')
-  const run = (args: string[], input = '') => {
-    const child = spawnSync(process.execPath, [cli, ...args], {
-      cwd: home, env: {...process.env, HOME: home}, input, encoding: 'utf8', timeout: 30_000,
+  const run = (args: string[], input = '') => new Promise<{status: number | null; stdout: string; stderr: string}>((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, ...args], {
+      cwd: home, env: {...process.env, HOME: home}, timeout: 30_000,
     })
-    if (child.error) throw child.error
-    return child
-  }
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+    child.once('error', reject)
+    child.once('close', status => resolve({status, stdout, stderr}))
+    child.stdin.end(input)
+  })
   return {home, output, run}
 }
 
+describe('CLI integration', {concurrency: true}, () => {
 test('CLI rejects oversized encodes without publishing a path or touching existing files', async t => {
   const ffmpeg = await findFfmpeg()
   if (!ffmpeg) return t.skip('requires FFmpeg')
@@ -33,7 +39,7 @@ test('CLI rejects oversized encodes without publishing a path or touching existi
   await fs.mkdir(output)
   const existing = path.join(output, 'short clip.optimized.mp4')
   await fs.writeFile(existing, 'keep')
-  const result = run(['--max-size', '5KB', '--output', output, source])
+  const result = await run(['--max-size', '5KB', '--output', output, source])
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /exceeds --max-size .* > 5120 bytes/)
   assert.equal(result.stdout, '')
@@ -47,11 +53,11 @@ test('CLI reads saved settings and continues a piped batch after a failed input'
   if (!ffmpeg) return t.skip('requires FFmpeg')
   const {home, output, run} = await sandbox(t)
   const source = path.join(home, 'my clip.avi')
-  execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15',
+  execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=10',
     '-t', '1', '-c:v', 'rawvideo', source])
-  const saved = run(['--save', '--output', output, '--preset', 'light'])
+  const saved = await run(['--save', '--output', output, '--preset', 'light'])
   assert.equal(saved.status, 0, saved.stderr)
-  const result = run(['--max-size=80KB'], `missing.avi\n${source}\n`)
+  const result = await run(['--max-size=80KB'], `missing.avi\n${source}\n`)
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /missing\.avi/)
   assert.match(result.stderr, /\[2\/2\] light/)
@@ -135,4 +141,5 @@ test('interactive CLI opens presets for a local file, backs out and restores the
   assert.match(screen, /Balanced/)
   assert.match(screen, /Paste a link or drop a video/)
   assert.ok(screen.includes('\x1b[?1049l'))
+})
 })
