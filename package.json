@@ -17,10 +17,10 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "test": "tsx --test src/**/*.test.ts",
+    "test": "pnpm run build && tsx --test src/**/*.test.ts",
     "typecheck": "tsc --noEmit",
     "start": "node dist/cli.js",
-    "prepublishOnly": "pnpm test && pnpm run typecheck && pnpm run build"
+    "prepublishOnly": "pnpm run typecheck && pnpm test"
   },
   "author": "Pablo Stanley",
   "keywords": [

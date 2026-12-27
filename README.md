@@ -83,14 +83,16 @@ quality and **Maximum** favors smaller files. All three use lossy H.264
 video (or H.265 with `--hevc`) and AAC audio, keeping the first video and
 first audio track. On macOS, Yoinks tries VideoToolbox first and falls
 back to libx264/libx265. Pass `--max-size` (e.g. `25MB`, `10M`, `500KB`)
-for a two-pass encode targeting a specific size cap. Local files only
-require FFmpeg.
+to set a hard size limit. Yoinks checks the two-pass encode and retries once
+at a lower bitrate if possible. If the result still exceeds the limit, Yoinks
+reports an error and discards the oversized copy. The original stays in place.
+Local files only require FFmpeg.
 
 Yoinks keeps the source resolution (rounded to even dimensions) unless
 you pass a height cap such as `--720p`. Saved download resolution limits
 do not apply. For links, Yoinks downloads the best original first.
 
-The original stays in place. Yoinks saves a numbered, collision-safe
+Yoinks saves a numbered, collision-safe
 `.optimized.mp4` copy in your output directory (normally `~/Downloads`,
 or use `--output DIR`). It reports both sizes and the percentage saved.
 If the copy is no smaller, Yoinks discards it and returns the original
@@ -137,6 +139,7 @@ pnpm run build        # bundle to dist/ with tsup
 pnpm run dev          # rebuild on change
 node dist/cli.js <url>
 pnpm run typecheck
+pnpm test             # build and run unit and integration tests
 ```
 
 To try it as a global command without publishing: `pnpm add -g link:.`, then run

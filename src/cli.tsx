@@ -38,7 +38,7 @@ const HELP = `
     --optimize      compress files or downloads, keeping originals
     --preset NAME   light, balanced (default), or maximum (implies --optimize)
     --hevc          use HEVC (H.265) for smaller optimized MP4s (implies --optimize)
-    --max-size SIZE target a maximum file size like 25MB (implies --optimize)
+    --max-size SIZE enforce a maximum file size like 25MB (implies --optimize)
     --best          best available resolution
     --1080p         cap height (also --720p, --2160p, etc.)
     --mp4           QuickTime-compatible video (default)
