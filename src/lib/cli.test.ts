@@ -75,7 +75,7 @@ test('packaged --update runs the installer and then updates yt-dlp offline', asy
   await fs.symlink(path.resolve('node_modules'), path.join(installed, 'node_modules'), 'dir')
 
   // Only expose the installer utilities and local stand-ins to the child process.
-  for (const tool of ['sh', 'mktemp', 'rm', 'tar', 'tail', 'which']) {
+  for (const tool of ['sh', 'mktemp', 'rm', 'tar', 'gzip', 'tail', 'which']) {
     await fs.symlink(execFileSync('which', [tool], {encoding: 'utf8'}).trim(), path.join(bin, tool))
   }
   const stub = (name: string, script: string) =>
