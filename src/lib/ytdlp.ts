@@ -1,5 +1,5 @@
 import {execFileSync, spawn, type ChildProcess} from 'node:child_process'
-import {createWriteStream} from 'node:fs'
+import {createWriteStream, rmSync} from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -146,8 +146,8 @@ type RawFormat = {
 
 export type ProbeResult = {
   info: VideoInfo
-  /** Raw -J output saved to disk so downloads can skip re-extraction via --load-info-json. */
-  infoJsonPath: string
+  /** Raw -J output kept in memory so downloads can skip re-extraction via --load-info-json. */
+  infoJson: string
 }
 
 export async function probe(
@@ -183,9 +183,7 @@ export async function probe(
     throw new Error('Could not parse video info from yt-dlp.')
   }
 
-  const infoJsonPath = path.join(os.tmpdir(), `yoinks-info-${process.pid}-${Date.now()}.json`)
-  await fs.writeFile(infoJsonPath, stdout)
-  return {info, infoJsonPath}
+  return {info, infoJson: stdout}
 }
 
 export type DownloadChoice = {
@@ -281,7 +279,7 @@ export type DownloadOptions = {
   ffmpegLocation?: string
   url: string
   /** When set, reuse the probe's metadata instead of re-extracting — starts much faster. */
-  infoJsonPath?: string
+  infoJson?: string
   choice: DownloadChoice
   outDir: string
   cookies?: string
@@ -304,8 +302,19 @@ export async function downloadAll(
 ): Promise<string[]> {
   await fs.mkdir(opts.outDir, {recursive: true})
   const staging = await fs.mkdtemp(path.join(path.resolve(opts.outDir), '.yoinks-'))
+  const metadata = opts.infoJson && !opts.playlist ? path.join(staging, '.probe.json') : undefined
+  const cleanup = () => {
+    try {
+      if (metadata) rmSync(metadata, {force: true})
+    } catch {
+      // Best effort during synchronous process shutdown.
+    }
+  }
+  if (metadata) process.once('exit', cleanup)
   try {
-    const results = await runDownload({...opts, outDir: staging}, handlers, signal)
+    signal?.throwIfAborted()
+    if (metadata && opts.infoJson) await fs.writeFile(metadata, opts.infoJson, {mode: 0o600, flag: 'wx'})
+    const results = await runDownload({...opts, outDir: staging}, handlers, signal, metadata)
     signal?.throwIfAborted()
     const published: string[] = []
     for (const result of results) {
@@ -313,16 +322,20 @@ export async function downloadAll(
     }
     return published
   } finally {
-    await fs.rm(staging, {recursive: true, force: true})
+    try {
+      await fs.rm(staging, {recursive: true, force: true})
+    } finally {
+      if (metadata) process.off('exit', cleanup)
+    }
   }
 }
 
-async function runDownload(opts: DownloadOptions, handlers: DownloadHandlers, signal?: AbortSignal) {
+async function runDownload(opts: DownloadOptions, handlers: DownloadHandlers, signal?: AbortSignal, infoJsonPath?: string) {
   const outputTemplate = opts.playlist ? '%(playlist_index)02d - %(title).60s.%(ext)s' : '%(title).60s.%(ext)s'
   const args = [
     '--ignore-config',
     ...(opts.cookies ? ['--cookies-from-browser', opts.cookies] : []),
-    ...(opts.infoJsonPath && !opts.playlist ? ['--load-info-json', opts.infoJsonPath] : [opts.url]),
+    ...(infoJsonPath ? ['--load-info-json', infoJsonPath] : [opts.url]),
     ...opts.choice.args,
     opts.playlist ? '--yes-playlist' : '--no-playlist',
     '--no-warnings',

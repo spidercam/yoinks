@@ -219,11 +219,11 @@ function AppContent({
       ytdlpRef.current = ytdlp
       if (controller.signal.aborted) return
       setPhase({name: 'probing', status: 'fetching video info…'})
-      const {info: videoInfo, infoJsonPath} = await probe(ytdlp, targetUrl, controller.signal, {
+      const {info: videoInfo, infoJson} = await probe(ytdlp, targetUrl, controller.signal, {
         cookies: options.cookies,
       })
       if (controller.signal.aborted) return
-      infoJsonRef.current = infoJsonPath
+      infoJsonRef.current = infoJson
       setInfo(videoInfo)
       const items = buildChoices(videoInfo)
       const original = directChoice({...options, format: 'original'})
@@ -251,6 +251,7 @@ function AppContent({
     setUrl('')
     setUrlInput('')
     setPlatform(undefined)
+    infoJsonRef.current = undefined
     setInfo(undefined)
     setChoices([])
     setPhase({name: 'input'})
@@ -341,7 +342,7 @@ function AppContent({
           }
           try {
             // reuse the probe's metadata — starts immediately instead of re-extracting
-            filepath = await download({...base, infoJsonPath: infoJsonRef.current}, handlers, controller.signal)
+            filepath = await download({...base, infoJson: infoJsonRef.current}, handlers, controller.signal)
           } catch (error) {
             if (controller.signal.aborted) throw error
             // media urls in the cached info can expire — retry with a fresh extraction
