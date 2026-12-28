@@ -1,17 +1,16 @@
 import {execFileSync} from 'node:child_process'
-import {fileURLToPath} from 'node:url'
-import path from 'node:path'
-import {preferences} from './lib/options.js'
-import {batch, doctor} from './lib/commands.js'
-import {updateYtDlp} from './lib/ytdlp.js'
-import React from 'react'
 import {createRequire} from 'node:module'
+import path from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {render} from 'ink'
 import {App, type Outcome} from './app.js'
-import {captureFrames} from './lib/click-map.js'
 import {parseArgs} from './lib/args.js'
+import {captureFrames} from './lib/click-map.js'
 import {readClipboard} from './lib/clipboard.js'
+import {batch, doctor} from './lib/commands.js'
+import {preferences} from './lib/options.js'
 import {isProbablyUrl} from './lib/platforms.js'
+import {updateYtDlp} from './lib/ytdlp.js'
 
 // read at runtime from the shipped package.json so npm version bumps
 // can't drift from a hardcoded constant
@@ -31,25 +30,30 @@ const HELP = `
     $ yoinks                 (prompts for a url)
 
   Options
-    --theme <mode>  use auto, light, or dark for this run
-    -h, --help      show this help
-    -v, --version   show version
+    --theme <mode>       use auto, light, or dark for this run
+    -h, --help           show this help
+    -v, --version        show version
 
-    --optimize      compress files or downloads, keeping originals
-    --preset NAME   light, balanced (default), or maximum (implies --optimize)
-    --hevc          use HEVC (H.265) for smaller optimized MP4s (implies --optimize)
-    --max-size SIZE enforce a maximum file size like 25MB (implies --optimize)
-    --best          best available resolution
-    --1080p         cap height (also --720p, --2160p, etc.)
-    --mp4           QuickTime-compatible video (default)
-    --original      keep source codecs
-    --audio         MP3 only
-    --output DIR    destination (default ~/Downloads)
-    --cookies NAME  read browser cookies (safari, chrome, firefox, or none)
-    --playlist      download an entire playlist instead of a single video
-    --save          remember output, format, resolution, cookies, and preset
-    --doctor        check dependencies and paths
-    --update        update spidercam/yoinks and yt-dlp
+    --optimize           compress files or downloads, keeping originals
+    --preset NAME        light, balanced (default), or maximum (implies --optimize)
+    --hevc               use HEVC (H.265) for smaller optimized MP4s (implies --optimize)
+    --max-size SIZE      enforce a maximum file size like 25MB (implies --optimize)
+    --no-keep-original   remove downloaded source after optimizing a URL
+    --start TIME         trim start (e.g. 15, 1:30, 0:01:30)
+    --end TIME           trim end (e.g. 45, 2:00, 0:02:00)
+    --subs[=LANGS]       download and embed subtitles (e.g. --subs or --subs=en,es)
+    --best               best available resolution
+    --1080p              cap height (also --720p, --2160p, etc.)
+    --mp4                QuickTime-compatible video (default)
+    --original           keep source codecs
+    --audio              MP3 only
+    --output DIR         destination (default ~/Downloads)
+    --cookies NAME       read browser cookies (safari, chrome, firefox, or none)
+    --playlist           download an entire playlist instead of a single video
+    --concurrency N      parallel batch downloads (1-16, default 1)
+    --save               remember output, format, resolution, cookies, preset, and theme
+    --doctor             check dependencies and paths
+    --update             update spidercam/yoinks and yt-dlp
 
   Pass multiple URLs for sequential downloads, or pipe one URL per line.
   A format or quality flag with a URL skips the picker.
@@ -92,7 +96,15 @@ async function run() {
     console.log('Saved preferences', options)
     return
   }
-  const optimizeOptions = {output: options.output, height: args.height ?? 0, hevc: args.hevc, maxSize: args.maxSize}
+  const optimizeOptions = {
+    output: options.output,
+    height: args.height ?? 0,
+    hevc: args.hevc,
+    maxSize: args.maxSize,
+    start: args.start,
+    end: args.end,
+    subs: Boolean(args.subs),
+  }
   const activeOptimize = args.optimize ? (args.preset ?? options.preset ?? args.optimize) : undefined
   const urls = args.urls ?? (args.initialUrl ? [args.initialUrl] : [])
   if (!process.stdin.isTTY && !urls.length) {
@@ -101,11 +113,21 @@ async function run() {
     urls.push(...input.split(args.optimize ? /\r?\n/ : /\s+/).filter(Boolean))
     if (!urls.length || (!args.optimize && !urls.every(isProbablyUrl))) throw new Error('Expected HTTP(S) URLs on stdin.')
   }
+  const batchOpts = {
+    playlist: args.playlist,
+    optimize: activeOptimize,
+    optimizeOptions,
+    subs: args.subs,
+    start: args.start,
+    end: args.end,
+    keepOriginal: args.keepOriginal,
+    concurrency: args.concurrency,
+  }
   if (urls.length && (args.direct || urls.length > 1 || !process.stdin.isTTY || !process.stdout.isTTY)) {
-    return batch(urls, options, {playlist: args.playlist, optimize: activeOptimize, optimizeOptions})
+    return batch(urls, options, batchOpts)
   }
   const initialUrl = args.initialUrl
-  const initialThemeMode = args.themeMode ?? 'auto'
+  const initialThemeMode = args.themeMode ?? options.theme ?? 'auto'
 
   const isTTY = Boolean(process.stdout.isTTY)
 
@@ -142,6 +164,10 @@ async function run() {
       optimizeOptions={optimizeOptions}
       defaultPreset={args.preset ?? options.preset}
       autoOptimize={Boolean(activeOptimize)}
+      subs={args.subs}
+      start={args.start}
+      end={args.end}
+      keepOriginal={args.keepOriginal}
       initialUrl={initialUrl}
       clipboardUrl={clipboardUrl}
       initialThemeMode={initialThemeMode}
@@ -154,7 +180,7 @@ async function run() {
   await waitUntilExit()
 
   if (isTTY) leaveAltScreen()
-  if (outcome.urls) return batch(outcome.urls, options, {optimize: activeOptimize, optimizeOptions})
+  if (outcome.urls) return batch(outcome.urls, options, batchOpts)
   if (outcome.filepath) {
     if (outcome.summary) console.error(outcome.summary)
     console.log(`✓ yoinked → ${outcome.filepath}`)

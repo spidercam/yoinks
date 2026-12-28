@@ -1,14 +1,10 @@
-import path from 'node:path'
-import {localFile} from './lib/local.js'
-import {optimize, presets, type OptimizeOptions, type Preset} from './lib/optimize.js'
-import React, {useCallback, useEffect, useRef, useState} from 'react'
+import fs from 'node:fs/promises'
 import os from 'node:os'
-import {directChoice, type preferences} from './lib/options.js'
-import {conversionLabel} from './lib/commands.js'
-import type {Conversion} from './lib/quicktime.js'
+import path from 'node:path'
 import {Box, Text, useApp, useInput, useWindowSize} from 'ink'
 import SelectInput, {type IndicatorProps, type ItemProps} from 'ink-select-input'
 import Spinner from 'ink-spinner'
+import {useCallback, useEffect, useRef, useState} from 'react'
 import {FramedInput} from './components/framed-input.js'
 import {FullScreen} from './components/fullscreen.js'
 import {Logo} from './components/logo.js'
@@ -17,11 +13,16 @@ import {ProgressBar} from './components/progress-bar.js'
 import {Shortcuts} from './components/shortcuts.js'
 import {TextInput} from './components/text-input.js'
 import {clickTargetAt, findFrameRow, frameRowSpan, type ClickTarget} from './lib/click-map.js'
+import {openFile, revealFile, writeClipboard} from './lib/clipboard.js'
+import {conversionLabel} from './lib/commands.js'
 import {formatBytes, formatDuration, formatEta, formatSpeed, shortenPath, truncate, wrapText} from './lib/format.js'
 import {addToHistory, loadHistory} from './lib/history.js'
+import {localFile} from './lib/local.js'
+import {optimize, presets, type OptimizeOptions, type Preset} from './lib/optimize.js'
+import {directChoice, type preferences} from './lib/options.js'
 import {detectPlatform, isProbablyUrl, type Platform} from './lib/platforms.js'
+import type {Conversion} from './lib/quicktime.js'
 import {useMouseClick} from './lib/use-mouse-click.js'
-import {nextThemeMode, ThemeProvider, type ThemeMode, useTheme} from './theme.js'
 import {
   buildChoices,
   download,
@@ -32,13 +33,21 @@ import {
   type DownloadProgress,
   type VideoInfo,
 } from './lib/ytdlp.js'
+import {nextThemeMode, ThemeProvider, useTheme, type ThemeMode} from './theme.js'
 
 const presetItems = (Object.keys(presets) as Preset[]).map(value => ({value, label: presets[value].label}))
+const HEIGHT_STEPS = [0, 1080, 720, 480] as const
+const SIZE_STEPS = [undefined, 10 * 1024 ** 2, 25 * 1024 ** 2, 50 * 1024 ** 2, 100 * 1024 ** 2] as const
 const YOINK_BUTTON = 'yoink'
 const DONE_LABEL = '↵ yoink another'
 const TAGLINE = 'yoink any video. paste. yoink. done.'
 
 const choiceLabel = (choice: DownloadChoice) => `${choice.kind === 'audio' ? '♪ ' : '▶ '}${choice.label}`
+
+function nextInCycle<T>(values: readonly T[], current: T): T {
+  const index = values.indexOf(current)
+  return values[(index + 1) % values.length]!
+}
 
 function ChoiceIndicator({isSelected}: IndicatorProps) {
   const theme = useTheme()
@@ -88,7 +97,7 @@ function indeterminateMeta(progress: DownloadProgress): string {
   return `${partLabel(progress)}${bytes.padStart(8)}  ${speed.padEnd(10)}`
 }
 
-export type Outcome = {filepath?: string, summary?: string, urls?: string[]}
+export type Outcome = {filepath?: string; summary?: string; urls?: string[]}
 
 type Phase =
   | {name: 'input'; warning?: string}
@@ -103,7 +112,7 @@ type Phase =
       processing: boolean
       refreshing?: boolean
     }
-  | {name: 'done'; filepath: string; summary?: string}
+  | {name: 'done'; filepath: string; summary?: string; notice?: string}
   | {name: 'error'; message: string}
 
 const HINTS: Record<Phase['name'], Array<[string, string]>> = {
@@ -115,7 +124,15 @@ const HINTS: Record<Phase['name'], Array<[string, string]>> = {
     ['esc', 'cancel'],
     ['^c', 'quit'],
   ],
-  preset: [['↑↓', 'choose'], ['↵', 'optimize'], ['esc', 'back'], ['^c', 'quit']],
+  preset: [
+    ['↑↓', 'choose'],
+    ['↵', 'optimize'],
+    ['h', 'hevc'],
+    ['r', 'res'],
+    ['s', 'size'],
+    ['esc', 'back'],
+    ['^c', 'quit'],
+  ],
   picking: [
     ['↑↓', 'choose'],
     ['↵', 'yoink'],
@@ -126,7 +143,13 @@ const HINTS: Record<Phase['name'], Array<[string, string]>> = {
     ['esc', 'cancel'],
     ['^c', 'quit'],
   ],
-  done: [['^c', 'quit']],
+  done: [
+    ['o', 'open'],
+    ['f', 'reveal'],
+    ['c', 'copy'],
+    ['z', 'optimize'],
+    ['^c', 'quit'],
+  ],
   error: [
     ['↵', 'try again'],
     ['^c', 'quit'],
@@ -138,6 +161,10 @@ type AppProps = {
   optimizeOptions: OptimizeOptions
   defaultPreset?: Preset
   autoOptimize?: boolean
+  subs?: boolean | string
+  start?: number
+  end?: number
+  keepOriginal?: boolean
   initialUrl?: string
   clipboardUrl?: string
   initialThemeMode?: ThemeMode
@@ -162,6 +189,10 @@ function AppContent({
   optimizeOptions,
   defaultPreset,
   autoOptimize,
+  subs,
+  start,
+  end,
+  keepOriginal,
   initialUrl,
   clipboardUrl,
   onOutcome,
@@ -171,6 +202,10 @@ function AppContent({
   optimizeOptions: OptimizeOptions
   defaultPreset?: Preset
   autoOptimize?: boolean
+  subs?: boolean | string
+  start?: number
+  end?: number
+  keepOriginal?: boolean
   initialUrl?: string
   clipboardUrl?: string
   onOutcome: (outcome: Outcome) => void
@@ -185,6 +220,9 @@ function AppContent({
   const [platform, setPlatform] = useState<Platform>()
   const [info, setInfo] = useState<VideoInfo>()
   const [choices, setChoices] = useState<DownloadChoice[]>([])
+  const [optHevc, setOptHevc] = useState(Boolean(optimizeOptions.hevc))
+  const [optHeight, setOptHeight] = useState(optimizeOptions.height)
+  const [optMaxSize, setOptMaxSize] = useState<number | undefined>(optimizeOptions.maxSize)
   const ytdlpRef = useRef('')
   const highlightRef = useRef(0) // choice under the cursor, for the ↵ hint click
   const infoJsonRef = useRef<string | undefined>(undefined)
@@ -195,7 +233,10 @@ function AppContent({
   const boxWidth = Math.max(14, Math.min(64, columns - 6))
   const contentWidth = Math.max(10, Math.min(columns - 4, 78))
 
-  const presetIndex = Math.max(0, presetItems.findIndex(item => item.value === (defaultPreset ?? 'balanced')))
+  const presetIndex = Math.max(
+    0,
+    presetItems.findIndex(item => item.value === (defaultPreset ?? 'balanced')),
+  )
   const showPresets = useCallback(() => {
     highlightRef.current = presetIndex
     setPhase({name: 'preset'})
@@ -203,45 +244,47 @@ function AppContent({
 
   useEffect(() => () => abortRef.current?.abort(), [])
 
-  const startProbe = useCallback(async (targetUrl: string) => {
-    if (!isProbablyUrl(targetUrl)) {
-      showPresets()
-      return
-    }
-    const controller = new AbortController()
-    abortRef.current = controller
-    setPlatform(detectPlatform(targetUrl))
-    setPhase({name: 'probing', status: 'warming up…'})
-    try {
-      const ytdlp =
-        ytdlpRef.current ||
-        (await ensureYtDlp(status => setPhase({name: 'probing', status}), controller.signal))
-      ytdlpRef.current = ytdlp
-      if (controller.signal.aborted) return
-      setPhase({name: 'probing', status: 'fetching video info…'})
-      const {info: videoInfo, infoJson} = await probe(ytdlp, targetUrl, controller.signal, {
-        cookies: options.cookies,
-      })
-      if (controller.signal.aborted) return
-      infoJsonRef.current = infoJson
-      setInfo(videoInfo)
-      const items = buildChoices(videoInfo)
-      const original = directChoice({...options, format: 'original'})
-      if (options.format === 'original') items.unshift(original)
-      else {
-        items.push(original)
-        if (options.format === 'audio') items.unshift(items.splice(items.length - 2, 1)[0])
-        else if (options.height) items.unshift(directChoice(options))
+  const startProbe = useCallback(
+    async (targetUrl: string) => {
+      if (!isProbablyUrl(targetUrl)) {
+        showPresets()
+        return
       }
-      setChoices(items)
-      highlightRef.current = 0
-      if (autoOptimize) showPresets()
-      else setPhase({name: 'picking'})
-    } catch (error) {
-      if (controller.signal.aborted) return
-      setPhase({name: 'error', message: error instanceof Error ? error.message : String(error)})
-    }
-  }, [options, autoOptimize, showPresets])
+      const controller = new AbortController()
+      abortRef.current = controller
+      setPlatform(detectPlatform(targetUrl))
+      setPhase({name: 'probing', status: 'warming up…'})
+      try {
+        const ytdlp =
+          ytdlpRef.current || (await ensureYtDlp(status => setPhase({name: 'probing', status}), controller.signal))
+        ytdlpRef.current = ytdlp
+        if (controller.signal.aborted) return
+        setPhase({name: 'probing', status: 'fetching video info…'})
+        const {info: videoInfo, infoJson} = await probe(ytdlp, targetUrl, controller.signal, {
+          cookies: options.cookies,
+        })
+        if (controller.signal.aborted) return
+        infoJsonRef.current = infoJson
+        setInfo(videoInfo)
+        const items = buildChoices(videoInfo)
+        const original = directChoice({...options, format: 'original'})
+        if (options.format === 'original') items.unshift(original)
+        else {
+          items.push(original)
+          if (options.format === 'audio') items.unshift(items.splice(items.length - 2, 1)[0]!)
+          else if (options.height) items.unshift(directChoice(options))
+        }
+        setChoices(items)
+        highlightRef.current = 0
+        if (autoOptimize) showPresets()
+        else setPhase({name: 'picking'})
+      } catch (error) {
+        if (controller.signal.aborted) return
+        setPhase({name: 'error', message: error instanceof Error ? error.message : String(error)})
+      }
+    },
+    [options, autoOptimize, showPresets],
+  )
 
   useEffect(() => {
     if (initialUrl) void startProbe(initialUrl)
@@ -264,11 +307,34 @@ function AppContent({
   }, [resetToInput, url])
 
   const back = () => {
-    if (phase.name === 'preset' && info && !autoOptimize) {
+    if (phase.name === 'preset' && info && !autoOptimize && isProbablyUrl(url)) {
       highlightRef.current = 0
       setPhase({name: 'picking'})
     } else if (phase.name === 'probing' || phase.name === 'downloading' || phase.name === 'preset') cancelRun()
     else resetToInput()
+  }
+
+  const toggleHevc = () => setOptHevc(prev => !prev)
+  const cycleHeight = () => setOptHeight(prev => nextInCycle(HEIGHT_STEPS, prev))
+  const cycleMaxSize = () => setOptMaxSize(prev => nextInCycle(SIZE_STEPS, prev))
+
+  const handleDoneAction = (action: 'open' | 'reveal' | 'copy' | 'optimize') => {
+    if (phase.name !== 'done') return
+    if (action === 'open') {
+      const ok = openFile(phase.filepath)
+      setPhase({...phase, notice: ok ? 'opened file' : 'could not open file'})
+    } else if (action === 'reveal') {
+      const ok = revealFile(phase.filepath)
+      setPhase({...phase, notice: ok ? 'revealed in folder' : 'could not open folder'})
+    } else if (action === 'copy') {
+      const ok = writeClipboard(phase.filepath)
+      setPhase({...phase, notice: ok ? 'copied path to clipboard' : 'could not copy path'})
+    } else if (action === 'optimize') {
+      setUrl(phase.filepath)
+      setInfo(undefined)
+      infoJsonRef.current = undefined
+      showPresets()
+    }
   }
 
   useInput(
@@ -277,8 +343,26 @@ function AppContent({
         cycleTheme()
         return
       }
-      if (key.escape && phase.name !== 'input') back()
-      if (key.return && (phase.name === 'error' || phase.name === 'done')) resetToInput()
+      if (key.escape && phase.name !== 'input') {
+        back()
+        return
+      }
+      if (key.return && (phase.name === 'error' || phase.name === 'done')) {
+        resetToInput()
+        return
+      }
+      if (phase.name === 'preset') {
+        if (input === 'h') toggleHevc()
+        else if (input === 'r') cycleHeight()
+        else if (input === 's') cycleMaxSize()
+        return
+      }
+      if (phase.name === 'done') {
+        if (input === 'o') handleDoneAction('open')
+        else if (input === 'f') handleDoneAction('reveal')
+        else if (input === 'c') handleDoneAction('copy')
+        else if (input === 'z') handleDoneAction('optimize')
+      }
     },
     {isActive: Boolean(process.stdin.isTTY)},
   )
@@ -309,7 +393,7 @@ function AppContent({
   const downloadItems = [...choices.map(choiceLabel), '▶ Download & optimize…']
   const handlePick = (item: {value: number}) => {
     if (item.value === choices.length) return showPresets()
-    startJob(choices[item.value])
+    startJob(choices[item.value]!)
   }
   const handlePreset = (item: {value: Preset}) => {
     startJob(directChoice({...options, height: 0, format: 'original'}), item.value)
@@ -317,8 +401,12 @@ function AppContent({
   const startJob = (choice: DownloadChoice, compression?: Preset) => {
     const controller = new AbortController()
     abortRef.current = controller
-    setPhase({name: 'downloading', processing: !isProbablyUrl(url),
-      choice: compression ? {...choice, label: presets[compression].label} : choice})
+    const remote = isProbablyUrl(url)
+    setPhase({
+      name: 'downloading',
+      processing: !remote,
+      choice: compression ? {...choice, label: presets[compression].label} : choice,
+    })
     void (async () => {
       const handlers = {
         onProgress: (progress: DownloadProgress) =>
@@ -331,7 +419,7 @@ function AppContent({
         controller.signal.throwIfAborted()
         if (compression && !ffmpegLocation) throw new Error('Missing FFmpeg')
         let filepath = url
-        if (isProbablyUrl(url)) {
+        if (remote) {
           const base = {
             ytdlp: ytdlpRef.current,
             ffmpegLocation,
@@ -339,6 +427,9 @@ function AppContent({
             choice,
             outDir: options.output,
             cookies: options.cookies,
+            subs,
+            start,
+            end,
           }
           try {
             // reuse the probe's metadata — starts immediately instead of re-extracting
@@ -346,17 +437,35 @@ function AppContent({
           } catch (error) {
             if (controller.signal.aborted) throw error
             // media urls in the cached info can expire — retry with a fresh extraction
-            setPhase(prev =>
-              prev.name === 'downloading' ? {...prev, progress: undefined, refreshing: true} : prev,
-            )
+            setPhase(prev => (prev.name === 'downloading' ? {...prev, progress: undefined, refreshing: true} : prev))
             filepath = await download(base, handlers, controller.signal)
           }
           setHistory(addToHistory(url))
         }
-        const result = compression && ffmpegLocation
-          ? await optimize(filepath, ffmpegLocation, compression, optimizeOptions, controller.signal, handlers.onProcessing)
-          : {filepath}
+        const effectiveOptOptions: OptimizeOptions = {
+          ...optimizeOptions,
+          hevc: optHevc,
+          height: optHeight,
+          maxSize: optMaxSize,
+          start: remote ? undefined : start,
+          end: remote ? undefined : end,
+          subs: Boolean(subs),
+        }
+        const result =
+          compression && ffmpegLocation
+            ? await optimize(
+                filepath,
+                ffmpegLocation,
+                compression,
+                effectiveOptOptions,
+                controller.signal,
+                handlers.onProcessing,
+              )
+            : {filepath}
         controller.signal.throwIfAborted()
+        if (remote && compression && keepOriginal === false && result.filepath !== filepath) {
+          await fs.rm(filepath, {force: true}).catch(() => {})
+        }
         onOutcome(result)
         setPhase({name: 'done', ...result})
       } catch (error) {
@@ -378,9 +487,16 @@ function AppContent({
     if (key === '^c') return () => exit()
     if (key === '^t') return cycleTheme
     if (key === 'esc') return back
+    if (key === 'h' && phase.name === 'preset') return toggleHevc
+    if (key === 'r' && phase.name === 'preset') return cycleHeight
+    if (key === 's' && phase.name === 'preset') return cycleMaxSize
+    if (key === 'o' && phase.name === 'done') return () => handleDoneAction('open')
+    if (key === 'f' && phase.name === 'done') return () => handleDoneAction('reveal')
+    if (key === 'c' && phase.name === 'done') return () => handleDoneAction('copy')
+    if (key === 'z' && phase.name === 'done') return () => handleDoneAction('optimize')
     if (key === '↵') {
       if (phase.name === 'input') return () => handleUrlSubmit(urlInput)
-      if (phase.name === 'preset') return () => handlePreset(presetItems[highlightRef.current])
+      if (phase.name === 'preset') return () => handlePreset(presetItems[highlightRef.current]!)
       if (phase.name === 'picking') return () => handlePick({value: highlightRef.current})
       if (phase.name === 'error' || phase.name === 'done') return resetToInput
     }
@@ -431,7 +547,9 @@ function AppContent({
       <Logo />
       <Gap />
       <Text color={theme.primary}>{TAGLINE}</Text>
-      <Text color={theme.gray} dimColor={theme.dimSecondary}>youtube · x · instagram · threads · tiktok · +1800 more</Text>
+      <Text color={theme.gray} dimColor={theme.dimSecondary}>
+        youtube · x · instagram · threads · tiktok · +1800 more
+      </Text>
       <Gap />
 
       {phase.name === 'input' && (
@@ -451,32 +569,47 @@ function AppContent({
             />
           </FramedInput>
           {phase.warning ? (
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>✗ {phase.warning}</Text>
+            <Text color={theme.gray} dimColor={theme.dimSecondary}>
+              ✗ {phase.warning}
+            </Text>
           ) : clipboardOffered ? (
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>link in your clipboard — ⇥ to paste it</Text>
+            <Text color={theme.gray} dimColor={theme.dimSecondary}>
+              link in your clipboard — ⇥ to paste it
+            </Text>
           ) : clipboardAccepted ? (
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>from your clipboard — ↵ to yoink it</Text>
+            <Text color={theme.gray} dimColor={theme.dimSecondary}>
+              from your clipboard — ↵ to yoink it
+            </Text>
           ) : null}
         </Box>
       )}
 
       {phase.name === 'probing' && (
         <Box flexDirection="column" alignItems="center">
-          <FramedInput title={platform ? platform.label : 'Paste a link'} width={boxWidth} button={YOINK_BUTTON} buttonDim>
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>{url.length > boxWidth - 8 ? `${url.slice(0, boxWidth - 9)}…` : url}</Text>
+          <FramedInput
+            title={platform ? platform.label : 'Paste a link'}
+            width={boxWidth}
+            button={YOINK_BUTTON}
+            buttonDim
+          >
+            <Text color={theme.gray} dimColor={theme.dimSecondary}>
+              {url.length > boxWidth - 8 ? `${url.slice(0, boxWidth - 9)}…` : url}
+            </Text>
           </FramedInput>
         </Box>
       )}
 
       {phase.name === 'preset' && (
         <Box flexDirection="column" alignItems="center">
-          <Text bold color={theme.primary}>{truncate(info?.title ?? path.basename(url), boxWidth)}</Text>
+          <Text bold color={theme.primary}>
+            {truncate(info?.title ?? path.basename(url), boxWidth)}
+          </Text>
           <Text color={theme.gray}>
-            {optimizeOptions.height ? `Up to ${optimizeOptions.height}p` : 'Original resolution'}
+            {optHeight ? `Up to ${optHeight}p` : 'Original resolution'}
             {' · '}
-            {optimizeOptions.hevc ? 'HEVC MP4' : 'MP4'}
-            {optimizeOptions.maxSize ? ` · ≤ ${formatBytes(optimizeOptions.maxSize)}` : ''}
-            {' · keeps original'}
+            {optHevc ? 'HEVC MP4' : 'MP4'}
+            {optMaxSize ? ` · ≤ ${formatBytes(optMaxSize)}` : ''}
+            {keepOriginal === false && isProbablyUrl(url) ? ' · discards source' : ' · keeps original'}
           </Text>
           <Gap />
           <Panel title="Optimize" width={Math.min(40, boxWidth)}>
@@ -547,14 +680,19 @@ function AppContent({
                 <Text color={theme.primary}>
                   <Spinner type="dots" />
                 </Text>
-                <Text color={theme.gray} dimColor={theme.dimSecondary}> processing…</Text>
+                <Text color={theme.gray} dimColor={theme.dimSecondary}>
+                  {' '}
+                  processing…
+                </Text>
               </Text>
             </>
           ) : phase.progress?.totalBytes ? (
             <>
               <ProgressBar percent={phase.progress.downloadedBytes / phase.progress.totalBytes} />
               <Gap />
-              <Text color={theme.gray} dimColor={theme.dimSecondary}>{downloadMeta(phase.progress)}</Text>
+              <Text color={theme.gray} dimColor={theme.dimSecondary}>
+                {downloadMeta(phase.progress)}
+              </Text>
             </>
           ) : phase.progress ? (
             <>
@@ -562,10 +700,15 @@ function AppContent({
                 <Text color={theme.primary}>
                   <Spinner type="dots" />
                 </Text>
-                <Text color={theme.gray} dimColor={theme.dimSecondary}> downloading…</Text>
+                <Text color={theme.gray} dimColor={theme.dimSecondary}>
+                  {' '}
+                  downloading…
+                </Text>
               </Text>
               <Gap />
-              <Text color={theme.gray} dimColor={theme.dimSecondary}>{indeterminateMeta(phase.progress)}</Text>
+              <Text color={theme.gray} dimColor={theme.dimSecondary}>
+                {indeterminateMeta(phase.progress)}
+              </Text>
             </>
           ) : (
             <>
@@ -587,11 +730,20 @@ function AppContent({
       {phase.name === 'done' && (
         <Box flexDirection="column" alignItems="center">
           <Text>
-            <Text bold color={theme.primary}>✓ yoinked! </Text>
+            <Text bold color={theme.primary}>
+              ✓ yoinked!{' '}
+            </Text>
             <Text color={theme.primary}>find your file in:</Text>
           </Text>
           {phase.summary && <Text color={theme.primary}>{phase.summary}</Text>}
-          <Text color={theme.gray} dimColor={theme.dimSecondary}>{shortenPath(phase.filepath, os.homedir(), 60)}</Text>
+          <Text color={theme.gray} dimColor={theme.dimSecondary}>
+            {shortenPath(phase.filepath, os.homedir(), 60)}
+          </Text>
+          {phase.notice && (
+            <Text color={theme.gray} dimColor={theme.dimSecondary}>
+              {phase.notice}
+            </Text>
+          )}
           <Gap />
           <Box
             borderStyle="round"
@@ -600,14 +752,18 @@ function AppContent({
             borderBackgroundColor={theme.background}
             paddingX={3}
           >
-            <Text bold color={theme.primary}>{DONE_LABEL}</Text>
+            <Text bold color={theme.primary}>
+              {DONE_LABEL}
+            </Text>
           </Box>
         </Box>
       )}
 
       {phase.name === 'error' && (
         <Box flexDirection="column" alignItems="center" width={Math.max(10, Math.min(columns - 6, 72))}>
-          <Text bold color={theme.primary}>✗ {phase.message}</Text>
+          <Text bold color={theme.primary}>
+            ✗ {phase.message}
+          </Text>
         </Box>
       )}
 
@@ -622,7 +778,10 @@ function AppContent({
                   <Text color={theme.primary}>
                     <Spinner type="dots" />
                   </Text>
-                  <Text color={theme.gray} dimColor={theme.dimSecondary}> {phase.status}</Text>
+                  <Text color={theme.gray} dimColor={theme.dimSecondary}>
+                    {' '}
+                    {phase.status}
+                  </Text>
                 </Text>
               ) : undefined
             }

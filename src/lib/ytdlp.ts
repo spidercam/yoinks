@@ -1,13 +1,14 @@
 import {execFileSync, spawn, type ChildProcess} from 'node:child_process'
-import {createWriteStream, rmSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+import {createReadStream, createWriteStream, rmSync} from 'node:fs'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
-import {formatBytes} from './format.js'
 import {publish} from './files.js'
-import {ensureQuickTimeCompatible, validateVideo, type Conversion} from './quicktime.js'
+import {formatBytes} from './format.js'
+import {ensureQuickTimeCompatible, formatTimestamp, validateVideo, type Conversion} from './quicktime.js'
 
 const YOINKS_DIR = path.join(os.homedir(), '.yoinks', 'bin')
 const RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
@@ -18,11 +19,28 @@ function ytDlpAssetName(): string {
   return process.arch === 'arm64' ? 'yt-dlp_linux_aarch64' : 'yt-dlp_linux'
 }
 
+export function parseSha256Sums(content: string, assetName: string): string | undefined {
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(line.trim())
+    if (match && match[2]!.trim() === assetName) return match[1]!.toLowerCase()
+  }
+  return undefined
+}
+
+export async function verifyFileSha256(filepath: string, expectedHex: string): Promise<void> {
+  const hash = createHash('sha256')
+  await pipeline(createReadStream(filepath), hash)
+  const actual = hash.digest('hex').toLowerCase()
+  if (actual !== expectedHex.toLowerCase()) {
+    throw new Error(`Checksum mismatch for ${path.basename(filepath)} (expected ${expectedHex}, got ${actual}).`)
+  }
+}
+
 // async on purpose: a spawnSync here blocks the event loop, which freezes
 // ink mid-frame — the user hits enter and sees nothing until it returns
 function commandWorks(cmd: string, args: string[]): Promise<boolean> {
   return new Promise(resolve => {
-    let child
+    let child: ChildProcess
     try {
       child = spawn(cmd, args, {stdio: 'ignore', timeout: 10_000})
     } catch {
@@ -36,17 +54,33 @@ function commandWorks(cmd: string, args: string[]): Promise<boolean> {
 
 async function downloadYtDlpBinary(dest: string, signal?: AbortSignal): Promise<string> {
   await fs.mkdir(path.dirname(dest), {recursive: true})
-  const url = `${RELEASE_BASE}/${ytDlpAssetName()}`
-  const response = await fetch(url, {signal})
-  if (!response.ok || !response.body) {
-    throw new Error(`Could not download yt-dlp (${response.status}). Check your connection and try again.`)
+  const asset = ytDlpAssetName()
+  const [binaryResponse, sumsResponse] = await Promise.all([
+    fetch(`${RELEASE_BASE}/${asset}`, {signal}),
+    fetch(`${RELEASE_BASE}/SHA2-256SUMS`, {signal}),
+  ])
+  if (!binaryResponse.ok || !binaryResponse.body) {
+    throw new Error(`Could not download yt-dlp (${binaryResponse.status}). Check your connection and try again.`)
+  }
+  if (!sumsResponse.ok) {
+    throw new Error(`Could not fetch yt-dlp checksums (${sumsResponse.status}). Check your connection and try again.`)
+  }
+  const expectedHash = parseSha256Sums(await sumsResponse.text(), asset)
+  if (!expectedHash) {
+    throw new Error(`Could not find SHA-256 checksum for ${asset}.`)
   }
 
   const tmp = `${dest}.download`
-  await pipeline(Readable.fromWeb(response.body as never), createWriteStream(tmp), {signal})
-  await fs.chmod(tmp, 0o755)
-  await fs.rename(tmp, dest)
-  return dest
+  try {
+    await pipeline(Readable.fromWeb(binaryResponse.body as never), createWriteStream(tmp), {signal})
+    await verifyFileSha256(tmp, expectedHash)
+    await fs.chmod(tmp, 0o755)
+    await fs.rename(tmp, dest)
+    return dest
+  } catch (error) {
+    await fs.rm(tmp, {force: true}).catch(() => {})
+    throw error
+  }
 }
 
 /**
@@ -138,6 +172,8 @@ type RawFormat = {
   acodec?: string
   height?: number
   width?: number
+  fps?: number
+  dynamic_range?: string
   abr?: number
   tbr?: number
   filesize?: number
@@ -162,12 +198,17 @@ export async function probe(
 
   const stdout = await new Promise<string>((resolve, reject) => {
     const child = spawn(ytdlp, args, {signal})
+    activeChildren.add(child)
     let out = ''
     let stderr = ''
     child.stdout.on('data', chunk => (out += chunk))
     child.stderr.on('data', chunk => (stderr += chunk))
-    child.on('error', reject)
+    child.on('error', error => {
+      activeChildren.delete(child)
+      reject(error)
+    })
     child.on('close', code => {
+      activeChildren.delete(child)
       if (code !== 0) {
         reject(new Error(cleanYtDlpError(stderr) || `yt-dlp exited with code ${code}`))
       } else {
@@ -207,13 +248,15 @@ export function buildChoices(info: VideoInfo): DownloadChoice[] {
 
   for (const height of heights.slice(0, MAX_VIDEO_CHOICES)) {
     const candidates = videos.filter(f => f.height === height)
-    const best = [...candidates].sort((a, b) => scoreVideo(b) - scoreVideo(a))[0]
+    const best = [...candidates].sort((a, b) => scoreVideo(b) - scoreVideo(a))[0]!
     const muxed = best.acodec && best.acodec !== 'none'
-    const size = (best.filesize ?? best.filesize_approx ?? 0) + (muxed ? 0 : audioSize ?? 0)
+    const size = (best.filesize ?? best.filesize_approx ?? 0) + (muxed ? 0 : (audioSize ?? 0))
     const sizeLabel = size > 0 ? ` · ~${formatBytes(size)}` : ''
+    const fpsSuffix = best.fps && best.fps >= 48 ? String(Math.round(best.fps)) : ''
+    const hdrBadge = best.dynamic_range && best.dynamic_range.toUpperCase() !== 'SDR' ? ' · HDR' : ''
     choices.push({
       kind: 'video',
-      label: `${height}p · mp4${sizeLabel}`,
+      label: `${height}p${fpsSuffix}${hdrBadge} · mp4${sizeLabel}`,
       args: [
         '-f',
         `bv*[height=${height}][vcodec^=avc]+ba[acodec^=mp4a]/bv*[height=${height}][vcodec^=avc]+ba/b[height=${height}][vcodec^=avc]/bv*[height=${height}]+ba/b[height=${height}]/bv*[height<=${height}]+ba/b`,
@@ -271,8 +314,10 @@ export type DownloadHandlers = {
 const PROGRESS_PREFIX = 'YOINK|'
 const PROGRESS_TEMPLATE = `${PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s`
 
-let activeChild: ChildProcess | undefined
-process.on('exit', () => activeChild?.kill('SIGTERM'))
+const activeChildren = new Set<ChildProcess>()
+process.on('exit', () => {
+  for (const child of activeChildren) child.kill('SIGTERM')
+})
 
 export type DownloadOptions = {
   ytdlp: string
@@ -284,6 +329,9 @@ export type DownloadOptions = {
   outDir: string
   cookies?: string
   playlist?: boolean
+  subs?: boolean | string
+  start?: number
+  end?: number
 }
 
 export async function download(
@@ -330,13 +378,29 @@ export async function downloadAll(
   }
 }
 
-async function runDownload(opts: DownloadOptions, handlers: DownloadHandlers, signal?: AbortSignal, infoJsonPath?: string) {
+async function runDownload(
+  opts: DownloadOptions,
+  handlers: DownloadHandlers,
+  signal?: AbortSignal,
+  infoJsonPath?: string,
+) {
   const outputTemplate = opts.playlist ? '%(playlist_index)02d - %(title).60s.%(ext)s' : '%(title).60s.%(ext)s'
+  const extraArgs: string[] = []
+  if (opts.subs && opts.choice.kind !== 'audio') {
+    extraArgs.push('--write-subs', '--write-auto-subs', '--embed-subs')
+    if (typeof opts.subs === 'string') extraArgs.push('--sub-langs', opts.subs)
+  }
+  if (opts.start !== undefined || opts.end !== undefined) {
+    const startStr = opts.start !== undefined ? formatTimestamp(opts.start) : '00:00:00'
+    const endStr = opts.end !== undefined ? formatTimestamp(opts.end) : 'inf'
+    extraArgs.push('--download-sections', `*${startStr}-${endStr}`, '--force-keyframes-at-cuts')
+  }
   const args = [
     '--ignore-config',
     ...(opts.cookies ? ['--cookies-from-browser', opts.cookies] : []),
     ...(infoJsonPath ? ['--load-info-json', infoJsonPath] : [opts.url]),
     ...opts.choice.args,
+    ...extraArgs,
     opts.playlist ? '--yes-playlist' : '--no-playlist',
     '--no-warnings',
     '--newline',
@@ -358,7 +422,7 @@ async function runDownload(opts: DownloadOptions, handlers: DownloadHandlers, si
 
   const downloadedPaths = await new Promise<string[]>((resolve, reject) => {
     const child = spawn(opts.ytdlp, args, {signal})
-    activeChild = child
+    activeChildren.add(child)
 
     let stderr = ''
     const filepaths: string[] = []
@@ -397,9 +461,12 @@ async function runDownload(opts: DownloadOptions, handlers: DownloadHandlers, si
       }
     })
     child.stderr.on('data', chunk => (stderr += chunk))
-    child.on('error', reject)
+    child.on('error', error => {
+      activeChildren.delete(child)
+      reject(error)
+    })
     child.on('close', code => {
-      activeChild = undefined
+      activeChildren.delete(child)
       if (signal?.aborted) {
         reject(new Error('Download cancelled.'))
         return
@@ -413,7 +480,7 @@ async function runDownload(opts: DownloadOptions, handlers: DownloadHandlers, si
   })
 
   const outputs: string[] = []
-  const ffmpegCmd = opts.choice.kind !== 'audio' ? opts.ffmpegLocation ?? (await findFfmpeg()) : undefined
+  const ffmpegCmd = opts.choice.kind !== 'audio' ? (opts.ffmpegLocation ?? (await findFfmpeg())) : undefined
   for (const downloadedPath of downloadedPaths) {
     if (path.dirname(downloadedPath) !== opts.outDir || !(await fs.lstat(downloadedPath)).isFile()) {
       throw new Error('Unexpected download path')
@@ -426,9 +493,7 @@ async function runDownload(opts: DownloadOptions, handlers: DownloadHandlers, si
       outputs.push(
         await ensureQuickTimeCompatible(downloadedPath, ffmpegCmd, {
           onProcessing: handlers.onProcessing,
-          onSpawn: child => {
-            activeChild = child
-          },
+          preserveSubs: Boolean(opts.subs),
           signal,
         }),
       )

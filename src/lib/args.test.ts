@@ -76,3 +76,22 @@ test('parses --cookies and --playlist options', () => {
   assert.ok(parseArgs(['--cookies=']).error)
   assert.ok(parseArgs(['--cookies', '--best']).error)
 })
+
+test('parses --output=, --start, --end, --subs, --no-keep-original, and --concurrency', () => {
+  const url = 'https://example.org/watch?v=1'
+  assert.equal(parseArgs(['--output=/tmp/out', url]).output, '/tmp/out')
+  assert.ok(parseArgs(['--output=']).error)
+  assert.equal(parseArgs(['--start', '1:30', '--end', '2:45', url]).start, 90)
+  assert.equal(parseArgs(['--start=15', '--end=0:01:00', url]).end, 60)
+  assert.ok(parseArgs(['--start', '2:00', '--end', '1:00', url]).error)
+  assert.ok(parseArgs(['--start', 'bad', url]).error)
+  assert.ok(parseArgs(['--end', '0', url]).error)
+  assert.equal(parseArgs(['--subs', url]).subs, true)
+  assert.equal(parseArgs(['--subs=en,es', url]).subs, 'en,es')
+  assert.ok(parseArgs(['--subs=', url]).error)
+  assert.equal(parseArgs(['--no-keep-original', '--optimize', url]).keepOriginal, false)
+  assert.equal(parseArgs(['--concurrency', '4', url]).concurrency, 4)
+  assert.equal(parseArgs(['--concurrency=2', url]).concurrency, 2)
+  assert.ok(parseArgs(['--concurrency', '0', url]).error)
+  assert.ok(parseArgs(['--concurrency', '99', url]).error)
+})

@@ -1,8 +1,8 @@
+import {isThemeMode, type ThemeMode} from '../theme.js'
 import {localFile} from './local.js'
 import {parseByteSize, presets, type Preset} from './optimize.js'
-import {isThemeMode, type ThemeMode} from '../theme.js'
-
 import {isProbablyUrl} from './platforms.js'
+import {parseTimestamp} from './quicktime.js'
 
 export type Preferences = {
   format?: 'mp4' | 'original' | 'audio'
@@ -10,12 +10,18 @@ export type Preferences = {
   output?: string
   cookies?: string
   preset?: Preset
+  theme?: ThemeMode
 }
 
 export type CliArgs = Preferences & {
   optimize?: Preset
   hevc?: boolean
   maxSize?: number
+  start?: number
+  end?: number
+  subs?: boolean | string
+  keepOriginal?: boolean
+  concurrency?: number
   urls?: string[]
   command?: 'doctor' | 'update'
   playlist?: boolean
@@ -48,6 +54,8 @@ export function parseArgs(args: string[]): CliArgs {
       result.hevc = true
       result.optimize ??= 'balanced'
       result.direct = true
+    } else if (arg === '--no-keep-original') {
+      result.keepOriginal = false
     } else if (arg === '--max-size' || arg.startsWith('--max-size=')) {
       const value = arg === '--max-size' ? args[++index] : arg.slice('--max-size='.length)
       const bytes = value ? parseByteSize(value) : undefined
@@ -62,22 +70,42 @@ export function parseArgs(args: string[]): CliArgs {
       result.preset = value as Preset
       result.optimize = value as Preset
       result.direct = true
+    } else if (arg === '--start' || arg.startsWith('--start=')) {
+      const value = arg === '--start' ? args[++index] : arg.slice('--start='.length)
+      const seconds = value ? parseTimestamp(value) : undefined
+      if (seconds === undefined) return {...result, error: '--start needs a timestamp like 15, 1:30, or 0:01:30'}
+      result.start = seconds
+    } else if (arg === '--end' || arg.startsWith('--end=')) {
+      const value = arg === '--end' ? args[++index] : arg.slice('--end='.length)
+      const seconds = value ? parseTimestamp(value) : undefined
+      if (seconds === undefined || seconds <= 0)
+        return {...result, error: '--end needs a timestamp like 45, 2:00, or 0:02:00'}
+      result.end = seconds
+    } else if (arg === '--subs' || arg.startsWith('--subs=')) {
+      if (arg === '--subs') {
+        result.subs = true
+      } else {
+        const value = arg.slice('--subs='.length)
+        if (!value || /\s/.test(value)) return {...result, error: '--subs needs language codes like en or en,es'}
+        result.subs = value
+      }
+    } else if (arg === '--concurrency' || arg.startsWith('--concurrency=')) {
+      const value = arg === '--concurrency' ? args[++index] : arg.slice('--concurrency='.length)
+      const parsed = value && /^\d+$/.test(value) ? Number(value) : Number.NaN
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 16)
+        return {...result, error: '--concurrency needs a number from 1 to 16'}
+      result.concurrency = parsed
     } else if (arg === '--save') {
       result.save = true
     } else if (arg === '--playlist') {
       result.playlist = true
       result.direct = true
-    } else if (arg === '--output') {
-      const value = args[++index]
+    } else if (arg === '--output' || arg.startsWith('--output=')) {
+      const value = arg === '--output' ? args[++index] : arg.slice('--output='.length)
       if (!value || value.startsWith('-')) return {...result, error: '--output needs a directory'}
       result.output = value
-    } else if (arg === '--cookies') {
-      const value = args[++index]
-      if (!value || value.startsWith('-') || /\s/.test(value))
-        return {...result, error: '--cookies needs a browser name (e.g. safari, chrome, firefox, or none)'}
-      result.cookies = value
-    } else if (arg.startsWith('--cookies=')) {
-      const value = arg.slice('--cookies='.length)
+    } else if (arg === '--cookies' || arg.startsWith('--cookies=')) {
+      const value = arg === '--cookies' ? args[++index] : arg.slice('--cookies='.length)
       if (!value || value.startsWith('-') || /\s/.test(value))
         return {...result, error: '--cookies needs a browser name (e.g. safari, chrome, firefox, or none)'}
       result.cookies = value
@@ -89,13 +117,9 @@ export function parseArgs(args: string[]): CliArgs {
       if (result.height !== undefined) return {...result, error: 'choose only one resolution'}
       result.height = arg === '--best' ? 0 : Number(arg.slice(2, -1))
       result.direct = true
-    } else if (arg === '--theme') {
-      const value = args[++index]
+    } else if (arg === '--theme' || arg.startsWith('--theme=')) {
+      const value = arg === '--theme' ? args[++index] : arg.slice('--theme='.length)
       if (!value) return {...result, error: '--theme needs a value: auto, light, or dark'}
-      if (!isThemeMode(value)) return {...result, error: `unknown theme “${value}” — use auto, light, or dark`}
-      result.themeMode = value
-    } else if (arg.startsWith('--theme=')) {
-      const value = arg.slice('--theme='.length)
       if (!isThemeMode(value)) return {...result, error: `unknown theme “${value}” — use auto, light, or dark`}
       result.themeMode = value
     } else if (arg.startsWith('-')) {
@@ -107,6 +131,8 @@ export function parseArgs(args: string[]): CliArgs {
     }
   }
 
+  if (result.start !== undefined && result.end !== undefined && result.end <= result.start)
+    return {...result, error: '--end must be after --start'}
   if (result.format === 'audio' && result.height !== undefined) return {...result, error: 'audio has no resolution'}
   const local = positional.filter(input => !isProbablyUrl(input))
   if (!result.optimize && local.some(input => !localFile(input)))

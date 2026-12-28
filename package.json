@@ -19,8 +19,9 @@
     "dev": "tsup --watch",
     "test": "pnpm run build && tsx --test src/**/*.test.ts",
     "typecheck": "tsc --noEmit",
+    "lint": "biome lint src",
     "start": "node dist/cli.js",
-    "prepublishOnly": "pnpm run typecheck && pnpm test"
+    "prepublishOnly": "pnpm run typecheck && pnpm run lint && pnpm test"
   },
   "author": "Pablo Stanley",
   "keywords": [
@@ -44,6 +45,7 @@
     "react": "^19.2.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@types/node": "^26.1.1",
     "@types/react": "^19.2.7",
     "tsup": "^9.0.0",

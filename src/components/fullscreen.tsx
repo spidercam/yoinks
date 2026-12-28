@@ -1,4 +1,4 @@
-import React, {type ReactNode} from 'react'
+import type {ReactNode} from 'react'
 import {Box, useWindowSize} from 'ink'
 import {useTheme} from '../theme.js'
 

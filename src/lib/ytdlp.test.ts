@@ -3,7 +3,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import {download, probe} from './ytdlp.js'
+import {createHash} from 'node:crypto'
+import {download, parseSha256Sums, probe, verifyFileSha256} from './ytdlp.js'
 
 test('probe stays in memory and temporary metadata is removed on success, failure or abort', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-test-'))
@@ -46,4 +47,21 @@ test('probe stays in memory and temporary metadata is removed on success, failur
   }, {onProcessing() {}, onProgress() {}})
   assert.equal(result, path.join(outDir, 'sample.mp3'))
   assert.deepEqual(await fs.readdir(outDir), ['sample.mp3'])
+})
+
+test('parseSha256Sums and verifyFileSha256 validate release checksums', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-sha-'))
+  t.after(() => fs.rm(dir, {recursive: true, force: true}))
+  const file = path.join(dir, 'yt-dlp_macos')
+  await fs.writeFile(file, 'binary-payload')
+  const expected = createHash('sha256').update('binary-payload').digest('hex')
+  const sums = [
+    `${'0'.repeat(64)}  yt-dlp_linux`,
+    `${expected}  yt-dlp_macos`,
+  ].join('\n')
+
+  assert.equal(parseSha256Sums(sums, 'yt-dlp_macos'), expected)
+  assert.equal(parseSha256Sums(sums, 'missing'), undefined)
+  await verifyFileSha256(file, expected)
+  await assert.rejects(verifyFileSha256(file, 'f'.repeat(64)), /Checksum mismatch/)
 })

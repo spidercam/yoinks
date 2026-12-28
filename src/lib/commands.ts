@@ -1,15 +1,16 @@
-import {optimize, type OptimizeOptions, type Preset} from './optimize.js'
-import {isProbablyUrl} from './platforms.js'
-import {localFile} from './local.js'
 import {execFileSync} from 'node:child_process'
-import {downloadAll, ensureYtDlp, findFfmpeg} from './ytdlp.js'
-import {directChoice, type preferences} from './options.js'
-import {addToHistory} from './history.js'
+import fs from 'node:fs/promises'
 import {formatEta} from './format.js'
+import {addToHistory} from './history.js'
+import {localFile} from './local.js'
+import {optimize, type OptimizeOptions, type Preset} from './optimize.js'
+import {directChoice, type preferences} from './options.js'
+import {isProbablyUrl} from './platforms.js'
 import type {Conversion} from './quicktime.js'
+import {downloadAll, ensureYtDlp, findFfmpeg} from './ytdlp.js'
 
 export function conversionLabel(p: Conversion) {
-  return `converting · ${p.speed.toFixed(1)}×` + (p.eta ? ` · ${formatEta(p.eta)} left` : '')
+  return `converting · ${p.speed.toFixed(1)}×${p.eta ? ` · ${formatEta(p.eta)} left` : ''}`
 }
 
 export async function doctor() {
@@ -27,17 +28,26 @@ export async function doctor() {
   }
 }
 
-export async function batch(
-  urls: string[],
-  options: ReturnType<typeof preferences>,
-  opts?: {playlist?: boolean; optimize?: Preset; optimizeOptions?: OptimizeOptions},
-) {
+export type BatchOptions = {
+  playlist?: boolean
+  optimize?: Preset
+  optimizeOptions?: OptimizeOptions
+  subs?: boolean | string
+  start?: number
+  end?: number
+  keepOriginal?: boolean
+  concurrency?: number
+}
+
+export async function batch(urls: string[], options: ReturnType<typeof preferences>, opts?: BatchOptions) {
   const controller = new AbortController()
   const cancel = () => controller.abort()
   process.once('SIGINT', cancel)
+  const concurrency = Math.max(1, Math.min(opts?.concurrency ?? 1, urls.length || 1))
+  const inlineProgress = concurrency === 1
   let wroteInline = false
   const writeInline = (text: string) => {
-    if (!process.stderr.isTTY) return
+    if (!inlineProgress || !process.stderr.isTTY) return
     process.stderr.write(`\r${text}\x1b[K`)
     wroteInline = true
   }
@@ -47,41 +57,51 @@ export async function batch(
     wroteInline = false
   }
   try {
-    let ytdlp = ''
+    let ytdlpPromise: Promise<string> | undefined
+    const getYtDlp = () => {
+      ytdlpPromise ??= ensureYtDlp(console.error, controller.signal)
+      return ytdlpPromise
+    }
     const ffmpegLocation = await findFfmpeg()
     if (!ffmpegLocation) throw new Error('Missing FFmpeg')
     const choice = directChoice(opts?.optimize ? {...options, format: 'original', height: 0} : options)
     const optSettings: OptimizeOptions = opts?.optimizeOptions ?? {output: options.output, height: 0}
     const localPreset: Preset = opts?.optimize ?? options.preset ?? 'balanced'
-    for (const [index, url] of urls.entries()) {
-      if (controller.signal.aborted) break
+
+    const processItem = async (index: number, url: string) => {
+      if (controller.signal.aborted) return
       const remote = isProbablyUrl(url)
       const label = !remote ? localPreset : (opts?.optimize ?? choice.label)
       console.error(`[${index + 1}/${urls.length}] ${label}${remote && opts?.playlist ? ' · playlist' : ''}`)
       try {
-        if (remote) ytdlp ||= await ensureYtDlp(console.error, controller.signal)
-        const files = !remote ? [localFile(url) ?? url] : await downloadAll(
-          {
-            url,
-            choice,
-            ytdlp,
-            ffmpegLocation,
-            outDir: options.output,
-            cookies: options.cookies,
-            playlist: opts?.playlist,
-          },
-          {
-            onProgress: p => {
-              if (p.totalBytes) {
-                writeInline(`Downloading ${Math.round((100 * p.downloadedBytes) / p.totalBytes)}%`)
-              }
-            },
-            onProcessing: p => {
-              if (p) writeInline(`${Math.round(p.fraction * 100)}% ${conversionLabel(p)}`)
-            },
-          },
-          controller.signal,
-        )
+        const ytdlp = remote ? await getYtDlp() : ''
+        const files = !remote
+          ? [localFile(url, {anyFile: true}) ?? url]
+          : await downloadAll(
+              {
+                url,
+                choice,
+                ytdlp,
+                ffmpegLocation,
+                outDir: options.output,
+                cookies: options.cookies,
+                playlist: opts?.playlist,
+                subs: opts?.subs,
+                start: opts?.start,
+                end: opts?.end,
+              },
+              {
+                onProgress: p => {
+                  if (p.totalBytes) {
+                    writeInline(`Downloading ${Math.round((100 * p.downloadedBytes) / p.totalBytes)}%`)
+                  }
+                },
+                onProcessing: p => {
+                  if (p) writeInline(`${Math.round(p.fraction * 100)}% ${conversionLabel(p)}`)
+                },
+              },
+              controller.signal,
+            )
         finishInline()
         if (remote) addToHistory(url)
         for (const file of files) {
@@ -89,9 +109,17 @@ export async function batch(
             console.log(file)
             continue
           }
-          const result = await optimize(file, ffmpegLocation, localPreset, optSettings, controller.signal,
-            p => writeInline(p ? `${Math.round(p.fraction * 100)}% ${conversionLabel(p)}` : 'Optimizing…'))
+          // For remote downloads, trimming was already applied by yt-dlp --download-sections.
+          const itemOptSettings: OptimizeOptions = remote
+            ? {...optSettings, start: undefined, end: undefined, subs: Boolean(opts?.subs)}
+            : {...optSettings, start: opts?.start, end: opts?.end, subs: Boolean(opts?.subs)}
+          const result = await optimize(file, ffmpegLocation, localPreset, itemOptSettings, controller.signal, p =>
+            writeInline(p ? `${Math.round(p.fraction * 100)}% ${conversionLabel(p)}` : 'Optimizing…'),
+          )
           finishInline()
+          if (remote && opts?.keepOriginal === false && result.filepath !== file) {
+            await fs.rm(file, {force: true}).catch(() => {})
+          }
           console.error(result.summary)
           console.log(result.filepath)
         }
@@ -101,6 +129,15 @@ export async function batch(
         process.exitCode = 1
       }
     }
+
+    let nextIndex = 0
+    const workers = Array.from({length: concurrency}, async () => {
+      while (nextIndex < urls.length && !controller.signal.aborted) {
+        const index = nextIndex++
+        await processItem(index, urls[index]!)
+      }
+    })
+    await Promise.all(workers)
   } finally {
     finishInline()
     process.off('SIGINT', cancel)

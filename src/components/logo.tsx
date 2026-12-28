@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react'
+import {useEffect, useMemo, useState} from 'react'
 import {Box, Text} from 'ink'
 import {type Theme, useTheme} from '../theme.js'
 
@@ -23,7 +23,7 @@ const HALF = 2.4 // beam half-width
 const LIGHTER: Record<string, string> = {'█': '▒', '▓': '░'}
 const HALF_BLOCKS = new Set(['▀', '▄'])
 
-const ease = (t: number) => 1 - Math.pow(1 - t, 3)
+const ease = (t: number) => 1 - (1 - t) ** 3
 
 type Phase = 'intro' | 'idle' | 'sweep'
 

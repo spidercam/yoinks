@@ -51,8 +51,8 @@ test('terminal drops accept quotes, escaped spaces and file URLs', async t => {
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const file = path.join(dir, 'my video.mov')
   await fs.writeFile(file, '')
-  for (const input of [file, '"' + file + '"', "'" + file + "'", file.replace(' ', '\\ '), pathToFileURL(file).href]) {
-    assert.equal(localFile(input + ' '), file)
+  for (const input of [file, `"${file}"`, `'${file}'`, file.replace(' ', '\\ '), pathToFileURL(file).href]) {
+    assert.equal(localFile(`${input} `), file)
   }
   assert.equal(parseArgs([file]).initialUrl, file)
   assert.equal(localFile(dir), undefined)
@@ -101,4 +101,15 @@ test('compression caps height, preserves existing files and cleans up after fail
       new AbortController().signal, () => {}),
     /too small/,
   )
+
+  // Pre-flight short-circuit when source already fits --max-size with no resize/HEVC/trim
+  const alreadyFits = await optimize(tiny, ffmpeg, 'balanced', {output, height: 0, maxSize: 1024 * 1024},
+    new AbortController().signal, () => {})
+  assert.equal(alreadyFits.filepath, tiny)
+  assert.match(alreadyFits.summary, /already under/)
+
+  // Trimming support
+  const trimmed = await optimize(source, ffmpeg, 'balanced', {output, height: 180, start: 0, end: 0.5},
+    new AbortController().signal, () => {})
+  assert.match(trimmed.summary, /trimmed/)
 })

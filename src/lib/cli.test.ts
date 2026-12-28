@@ -85,7 +85,7 @@ test('packaged --update runs the installer and then updates yt-dlp offline', asy
     await fs.symlink(execFileSync('which', [tool], {encoding: 'utf8'}).trim(), path.join(bin, tool))
   }
   const stub = (name: string, script: string) =>
-    fs.writeFile(path.join(bin, name), '#!/bin/sh\nset -eu\n' + script, {mode: 0o755})
+    fs.writeFile(path.join(bin, name), `#!/bin/sh\nset -eu\n${script}`, {mode: 0o755})
   await stub('curl', 'tar -czf source.tar.gz -C "$HOME" node_modules/yoinks/package.json')
   await stub('pnpm', `
     echo "$*" >> "$HOME/steps"

@@ -2,7 +2,14 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import {publish} from './files.js'
 import {formatBytes} from './format.js'
-import {convertVideo, inspectStreams, runFfmpegPass, validateVideo, type Conversion} from './quicktime.js'
+import {
+  convertVideo,
+  inspectStreams,
+  isTenBit,
+  runFfmpegPass,
+  validateVideo,
+  type Conversion,
+} from './quicktime.js'
 
 export const presets = {
   balanced: {label: 'Balanced · everyday use', crf: '24', hevcCrf: '28', quality: '50', hevcQuality: '55', audio: 128},
@@ -16,6 +23,9 @@ export type OptimizeOptions = {
   height: number
   hevc?: boolean
   maxSize?: number
+  start?: number
+  end?: number
+  subs?: boolean
 }
 
 const SIZE_UNITS: Record<string, number> = {
@@ -40,20 +50,48 @@ export function parseByteSize(input: string): number | undefined {
 }
 
 export async function optimize(
-  input: string, ffmpeg: string, preset: Preset,
+  input: string,
+  ffmpeg: string,
+  preset: Preset,
   options: OptimizeOptions,
-  signal: AbortSignal, onProcessing: (progress?: Conversion) => void,
+  signal: AbortSignal,
+  onProcessing: (progress?: Conversion) => void,
 ) {
   const source = path.resolve(input)
   const stat = await fs.stat(source)
   if (!stat.isFile()) throw new Error(`Expected a video file: ${source}`)
+
+  const isTrimmed = options.start !== undefined || options.end !== undefined
+  if (options.maxSize && stat.size <= options.maxSize && !options.height && !options.hevc && !isTrimmed) {
+    return {
+      filepath: source,
+      summary: `${formatBytes(stat.size)} · already under ${formatBytes(options.maxSize)} · kept original only`,
+    }
+  }
+
   onProcessing()
-  let duration = 0
-  const streams = await inspectStreams(ffmpeg, source, signal, seconds => { duration = seconds })
+  let fullDuration = 0
+  const streams = await inspectStreams(ffmpeg, source, signal, seconds => {
+    fullDuration = seconds
+  })
+
+  const start = options.start ?? 0
+  const end = options.end !== undefined ? Math.min(options.end, fullDuration || options.end) : fullDuration
+  const duration = isTrimmed ? Math.max(0, end - start) : fullDuration
+  if (isTrimmed && fullDuration > 0 && start >= fullDuration) {
+    throw new Error(`--start (${start}s) is past the end of the video (${fullDuration.toFixed(1)}s).`)
+  }
+  const inputArgs: string[] = []
+  if (options.start !== undefined) inputArgs.push('-ss', String(options.start))
+  if (options.end !== undefined) inputArgs.push('-to', String(options.end))
+
   const config = presets[preset]
   const hevc = Boolean(options.hevc)
+  const pixFmt = hevc && isTenBit(streams.video?.pixFmt) ? 'yuv420p10le' : 'yuv420p'
   const height = options.height ? `min(ih,${options.height})` : 'ih'
   const scaleFilter = `scale=-2:'trunc(${height}/2)*2'`
+  const keepSubs = Boolean(options.subs && streams.subtitle)
+  const subArgs = keepSubs ? ['-map', '0:s?', '-c:s', 'mov_text'] : []
 
   await fs.mkdir(options.output, {recursive: true})
   const staging = await fs.mkdtemp(path.join(options.output, '.yoinks-'))
@@ -71,53 +109,88 @@ export async function optimize(
       if (videoBps < 32_000) {
         throw new Error(`Target size ${formatBytes(options.maxSize)} is too small for this video duration.`)
       }
-      const encode = async (videoBps: number) => {
-        const maxrate = Math.round(videoBps * 1.5)
-        const bufsize = videoBps * 2
+      const encode = async (targetVideoBps: number) => {
+        const maxrate = Math.round(targetVideoBps * 1.5)
+        const bufsize = targetVideoBps * 2
         const nullOut = process.platform === 'win32' ? 'NUL' : '/dev/null'
         const passLog = path.join(staging, 'ffmpeg2pass')
         const codec = hevc ? 'libx265' : 'libx264'
         const baseVideo = [
-          '-map', '0:V:0',
-          '-c:v', codec, '-b:v', String(videoBps), '-maxrate', String(maxrate), '-bufsize', String(bufsize),
-          '-preset', 'medium', '-pix_fmt', 'yuv420p',
-          '-vf', scaleFilter,
+          '-map',
+          '0:V:0',
+          '-c:v',
+          codec,
+          '-b:v',
+          String(targetVideoBps),
+          '-maxrate',
+          String(maxrate),
+          '-bufsize',
+          String(bufsize),
+          '-preset',
+          'medium',
+          '-pix_fmt',
+          pixFmt,
+          '-vf',
+          scaleFilter,
           ...(hevc ? ['-tag:v', 'hvc1'] : []),
         ]
         const pass1Args = [
           ...baseVideo,
-          ...(hevc ? ['-x265-params', `pass=1:stats=${passLog}.log:log-level=error`] : ['-pass', '1', '-passlogfile', passLog]),
-          '-an', '-f', 'null',
+          ...(hevc
+            ? ['-x265-params', `pass=1:stats=${passLog}.log:log-level=error`]
+            : ['-pass', '1', '-passlogfile', passLog]),
+          '-an',
+          '-f',
+          'null',
         ]
         const pass2Args = [
           ...baseVideo,
-          ...(hevc ? ['-x265-params', `pass=2:stats=${passLog}.log:log-level=error`] : ['-pass', '2', '-passlogfile', passLog]),
-          '-map', '0:a:0?',
+          ...(hevc
+            ? ['-x265-params', `pass=2:stats=${passLog}.log:log-level=error`]
+            : ['-pass', '2', '-passlogfile', passLog]),
+          '-map',
+          '0:a:0?',
           ...(audioKbps > 0 ? ['-c:a', 'aac', '-b:a', `${audioKbps}k`] : ['-an']),
-          '-movflags', '+faststart',
+          ...subArgs,
+          '-map_chapters',
+          '0',
+          '-movflags',
+          '+faststart',
         ]
         await runFfmpegPass(ffmpeg, source, nullOut, duration, pass1Args, {
           signal,
-          onProcessing: p => onProcessing(p ? {
-            fraction: p.fraction * 0.5,
-            speed: p.speed,
-            eta: Math.round(p.eta + duration / p.speed),
-          } : undefined),
+          inputArgs,
+          onProcessing: p =>
+            onProcessing(
+              p
+                ? {
+                    fraction: p.fraction * 0.5,
+                    speed: p.speed,
+                    eta: Math.round(p.eta + duration / p.speed),
+                  }
+                : undefined,
+            ),
         })
         await runFfmpegPass(ffmpeg, source, temp, duration, pass2Args, {
           signal,
-          onProcessing: p => onProcessing(p ? {
-            fraction: 0.5 + p.fraction * 0.5,
-            speed: p.speed,
-            eta: p.eta,
-          } : undefined),
+          inputArgs,
+          onProcessing: p =>
+            onProcessing(
+              p
+                ? {
+                    fraction: 0.5 + p.fraction * 0.5,
+                    speed: p.speed,
+                    eta: p.eta,
+                  }
+                : undefined,
+            ),
         })
       }
       await encode(videoBps)
       const encoded = await fs.stat(temp)
       if (encoded.size > options.maxSize) {
         // Subtract the measured excess from the video budget, keeping audio fixed.
-        const excessBps = Math.ceil((encoded.size - options.maxSize) * 8 / duration)
+        const excessBps = Math.ceil(((encoded.size - options.maxSize) * 8) / duration)
         const retryBps = Math.max(32_000, Math.floor((videoBps - excessBps) * 0.95))
         if (retryBps < videoBps) {
           signal.throwIfAborted()
@@ -127,31 +200,54 @@ export async function optimize(
       }
     } else {
       const args = [
-        '-map', '0:V:0', '-map', '0:a:0?',
-        '-c:v', hevc ? 'libx265' : 'libx264',
-        '-crf', hevc ? config.hevcCrf : config.crf,
-        '-preset', 'medium', '-pix_fmt', 'yuv420p',
+        '-map',
+        '0:V:0',
+        '-map',
+        '0:a:0?',
+        '-c:v',
+        hevc ? 'libx265' : 'libx264',
+        '-crf',
+        hevc ? config.hevcCrf : config.crf,
+        '-preset',
+        'medium',
+        '-pix_fmt',
+        pixFmt,
         ...(hevc ? ['-x265-params', 'log-level=error'] : []),
-        '-vf', scaleFilter,
+        '-vf',
+        scaleFilter,
         ...(hevc ? ['-tag:v', 'hvc1'] : []),
-        '-c:a', 'aac', '-b:a', `${config.audio}k`, '-movflags', '+faststart',
+        '-c:a',
+        'aac',
+        '-b:a',
+        `${config.audio}k`,
+        ...subArgs,
+        '-map_chapters',
+        '0',
+        '-movflags',
+        '+faststart',
       ]
-      await convertVideo(ffmpeg, source, temp, duration, args, hevc ? config.hevcQuality : config.quality, {signal, onProcessing})
+      await convertVideo(ffmpeg, source, temp, duration, args, hevc ? config.hevcQuality : config.quality, {
+        signal,
+        inputArgs,
+        onProcessing,
+      })
     }
     const {size} = await fs.stat(temp)
     signal.throwIfAborted()
     const sizes = `${formatBytes(stat.size)} → ${formatBytes(size)}`
-    if (size >= stat.size && (!options.maxSize || stat.size <= options.maxSize)) {
+    if (!isTrimmed && size >= stat.size && (!options.maxSize || stat.size <= options.maxSize)) {
       return {filepath: source, summary: `${sizes} · 0% saved · kept original only`}
     }
     if (options.maxSize && size > options.maxSize) {
-      throw new Error(`Encoded video exceeds --max-size (${size} > ${options.maxSize} bytes). Try a larger limit or lower resolution.`)
+      throw new Error(
+        `Encoded video exceeds --max-size (${size} > ${options.maxSize} bytes). Try a larger limit or lower resolution.`,
+      )
     }
     if (options.maxSize) await validateVideo(ffmpeg, temp, signal)
     signal.throwIfAborted()
     const filepath = await publish(temp, path.join(options.output, `${path.parse(source).name}.optimized.mp4`))
-    const saved = (100 * (stat.size - size) / stat.size).toFixed(1)
-    return {filepath, summary: `${sizes} · ${saved}% saved`}
+    const saved = ((100 * (stat.size - size)) / stat.size).toFixed(1)
+    return {filepath, summary: isTrimmed ? `${sizes} · trimmed` : `${sizes} · ${saved}% saved`}
   } finally {
     await fs.rm(staging, {recursive: true, force: true})
   }

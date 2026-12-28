@@ -1,6 +1,7 @@
-import {execFileSync} from 'node:child_process'
+import {execFileSync, spawn} from 'node:child_process'
+import path from 'node:path'
 
-const COMMANDS: Array<[string, string[]]> =
+const READ_COMMANDS: Array<[string, string[]]> =
   process.platform === 'darwin'
     ? [['pbpaste', []]]
     : process.platform === 'win32'
@@ -11,8 +12,19 @@ const COMMANDS: Array<[string, string[]]> =
           ['xsel', ['--clipboard', '--output']],
         ]
 
+const WRITE_COMMANDS: Array<[string, string[]]> =
+  process.platform === 'darwin'
+    ? [['pbcopy', []]]
+    : process.platform === 'win32'
+      ? [['clip', []]]
+      : [
+          ['wl-copy', []],
+          ['xclip', ['-selection', 'clipboard']],
+          ['xsel', ['--clipboard', '--input']],
+        ]
+
 export function readClipboard(): string {
-  for (const [command, args] of COMMANDS) {
+  for (const [command, args] of READ_COMMANDS) {
     try {
       return execFileSync(command, args, {encoding: 'utf8', timeout: 500, stdio: ['ignore', 'pipe', 'ignore']})
     } catch {
@@ -20,4 +32,39 @@ export function readClipboard(): string {
     }
   }
   return ''
+}
+
+export function writeClipboard(text: string): boolean {
+  for (const [command, args] of WRITE_COMMANDS) {
+    try {
+      execFileSync(command, args, {input: text, timeout: 500, stdio: ['pipe', 'ignore', 'ignore']})
+      return true
+    } catch {
+      // tool missing — try the next one
+    }
+  }
+  return false
+}
+
+function launchDetached(command: string, args: string[]): boolean {
+  try {
+    const child = spawn(command, args, {detached: true, stdio: 'ignore'})
+    child.on('error', () => {})
+    child.unref()
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function openFile(filepath: string): boolean {
+  if (process.platform === 'darwin') return launchDetached('open', [filepath])
+  if (process.platform === 'win32') return launchDetached('cmd', ['/c', 'start', '', filepath])
+  return launchDetached('xdg-open', [filepath])
+}
+
+export function revealFile(filepath: string): boolean {
+  if (process.platform === 'darwin') return launchDetached('open', ['-R', filepath])
+  if (process.platform === 'win32') return launchDetached('explorer', [`/select,${filepath}`])
+  return launchDetached('xdg-open', [path.dirname(filepath)])
 }

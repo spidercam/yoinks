@@ -6,8 +6,11 @@ import path from 'node:path'
 import test from 'node:test'
 import {
   ensureQuickTimeCompatible,
+  formatTimestamp,
   inspectStreams,
+  isTenBit,
   parseFfmpegStreams,
+  parseTimestamp,
   planQuickTimeConversion,
 } from './quicktime.js'
 import {buildChoices, findFfmpeg} from './ytdlp.js'
@@ -102,20 +105,41 @@ test('planQuickTimeConversion transcodes VP9, 10-bit H.264, and Opus audio', () 
   assert.equal(audioOnlyTranscode.ffmpegArgs[audioOnlyTranscode.ffmpegArgs.indexOf('-c:a') + 1], 'aac')
 })
 
-test('buildChoices prefers avc + mp4a streams before falling back to other codecs', () => {
+test('buildChoices prefers avc + mp4a streams and surfaces high-fps and HDR badges', () => {
   const choices = buildChoices({
     title: 'Sample',
     formats: [
-      {format_id: '248', ext: 'webm', vcodec: 'vp9', acodec: 'none', height: 1080},
-      {format_id: '137', ext: 'mp4', vcodec: 'avc1.640028', acodec: 'none', height: 1080},
+      {format_id: '248', ext: 'webm', vcodec: 'vp9', acodec: 'none', height: 1080, fps: 60, dynamic_range: 'HDR10'},
+      {format_id: '137', ext: 'mp4', vcodec: 'avc1.640028', acodec: 'none', height: 1080, fps: 60, dynamic_range: 'HDR10'},
       {format_id: '140', ext: 'm4a', vcodec: 'none', acodec: 'mp4a.40.2', abr: 128},
     ],
   })
   const videoChoice = choices.find(c => c.kind === 'video')
   assert.ok(videoChoice)
+  assert.match(videoChoice.label, /1080p60 · HDR · mp4/)
   const formatArg = videoChoice.args[videoChoice.args.indexOf('-f') + 1]
   assert.ok(formatArg?.startsWith('bv*[height=1080][vcodec^=avc]+ba[acodec^=mp4a]/'))
   assert.ok(formatArg?.includes('bv*[height=1080]+ba'))
+})
+
+test('parseTimestamp, formatTimestamp, isTenBit, and subtitle preservation work as expected', () => {
+  assert.equal(parseTimestamp('45'), 45)
+  assert.equal(parseTimestamp('1:30'), 90)
+  assert.equal(parseTimestamp('0:01:30.5'), 90.5)
+  assert.equal(parseTimestamp('1:75'), undefined)
+  assert.equal(parseTimestamp('abc'), undefined)
+  assert.equal(formatTimestamp(90), '00:01:30')
+  assert.equal(formatTimestamp(3661.5), '01:01:01.5')
+  assert.equal(isTenBit('yuv420p10le'), true)
+  assert.equal(isTenBit('yuv420p'), false)
+
+  const plan = planQuickTimeConversion(
+    '/tmp/subbed.mkv',
+    {video: {codec: 'h264', pixFmt: 'yuv420p'}, audio: {codec: 'aac'}, subtitle: true},
+    {preserveSubs: true},
+  )
+  assert.ok(plan.ffmpegArgs.includes('mov_text'))
+  assert.ok(plan.ffmpegArgs.includes('-map_chapters'))
 })
 
 test('ensureQuickTimeCompatible converts a real VP9+Opus webm to H.264+AAC mp4 and removes source', async t => {
