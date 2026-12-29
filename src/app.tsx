@@ -1,21 +1,24 @@
 import fs from 'node:fs/promises'
-import os from 'node:os'
-import path from 'node:path'
-import {Box, Text, useApp, useInput, useWindowSize} from 'ink'
-import SelectInput, {type IndicatorProps, type ItemProps} from 'ink-select-input'
+import {Text, useApp, useInput, useWindowSize} from 'ink'
 import Spinner from 'ink-spinner'
 import {useCallback, useEffect, useRef, useState} from 'react'
-import {FramedInput} from './components/framed-input.js'
 import {FullScreen} from './components/fullscreen.js'
 import {Logo} from './components/logo.js'
-import {Panel} from './components/panel.js'
-import {ProgressBar} from './components/progress-bar.js'
+import {
+  DONE_LABEL,
+  DoneScreen,
+  DownloadingScreen,
+  ErrorScreen,
+  Gap,
+  InputScreen,
+  PickingScreen,
+  PresetScreen,
+  ProbingScreen,
+  YOINK_BUTTON,
+} from './components/screens.js'
 import {Shortcuts} from './components/shortcuts.js'
-import {TextInput} from './components/text-input.js'
 import {type ClickTarget, clickTargetAt, findFrameRow, frameRowSpan} from './lib/click-map.js'
 import {openFile, revealFile, writeClipboard} from './lib/clipboard.js'
-import {conversionLabel} from './lib/commands.js'
-import {formatBytes, formatDuration, formatEta, formatSpeed, shortenPath, truncate, wrapText} from './lib/format.js'
 import {addToHistory, loadHistory} from './lib/history.js'
 import {localFile} from './lib/local.js'
 import {type OptimizeOptions, optimize, type Preset, presets} from './lib/optimize.js'
@@ -38,8 +41,6 @@ import {nextThemeMode, type ThemeMode, ThemeProvider, useTheme} from './theme.js
 const presetItems = (Object.keys(presets) as Preset[]).map(value => ({value, label: presets[value].label}))
 const HEIGHT_STEPS = [0, 1080, 720, 480] as const
 const SIZE_STEPS = [undefined, 10 * 1024 ** 2, 25 * 1024 ** 2, 50 * 1024 ** 2, 100 * 1024 ** 2] as const
-const YOINK_BUTTON = 'yoink'
-const DONE_LABEL = '↵ yoink another'
 const TAGLINE = 'yoink any video. paste. yoink. done.'
 
 const choiceLabel = (choice: DownloadChoice) => `${choice.kind === 'audio' ? '♪ ' : '▶ '}${choice.label}`
@@ -49,55 +50,15 @@ function nextInCycle<T>(values: readonly T[], current: T): T {
   return values[(index + 1) % values.length]!
 }
 
-function ChoiceIndicator({isSelected}: IndicatorProps) {
-  const theme = useTheme()
-  return (
-    <Box marginRight={1}>
-      <Text color={theme.primary}>{isSelected ? '❯' : ' '}</Text>
-    </Box>
-  )
-}
-
-function ChoiceItem({isSelected, label}: ItemProps) {
-  const theme = useTheme()
-  return (
-    <Text color={theme.primary} bold={isSelected}>
-      {label}
-    </Text>
-  )
-}
-
-// explicit blank lines — empty <Box height={1}/> spacers can collapse, and
-// ink boxes default to flexShrink=1, so spacers are the first thing yoga
-// crushes when content overflows the terminal
-const Gap = ({lines = 1}: {lines?: number}) => (
-  <Box flexDirection="column" flexShrink={0}>
-    {Array.from({length: lines}, (_, i) => (
-      <Text key={i}> </Text>
-    ))}
-  </Box>
-)
-
-// fixed-width slots — the centered line must not change width as values tick,
-// otherwise the whole layout shifts on every progress update
-function partLabel(progress: DownloadProgress): string {
-  // explains the bar resetting between files (video, then audio)
-  return progress.totalParts > 1 ? `part ${progress.part + 1}/${progress.totalParts}  ` : ''
-}
-
-function downloadMeta(progress: DownloadProgress): string {
-  const speed = progress.speed ? formatSpeed(progress.speed) : ''
-  const eta = progress.eta ? `${formatEta(progress.eta)} left` : ''
-  return `${partLabel(progress)}${speed.padStart(10)}  ${eta.padEnd(12)}`
-}
-
-function indeterminateMeta(progress: DownloadProgress): string {
-  const bytes = formatBytes(progress.downloadedBytes)
-  const speed = progress.speed ? formatSpeed(progress.speed) : ''
-  return `${partLabel(progress)}${bytes.padStart(8)}  ${speed.padEnd(10)}`
-}
-
 export type Outcome = {filepath?: string; summary?: string; urls?: string[]}
+
+type JobFlags = {
+  autoOptimize?: boolean
+  subs?: boolean | string
+  start?: number
+  end?: number
+  keepOriginal?: boolean
+}
 
 type Phase =
   | {name: 'input'; warning?: string}
@@ -220,6 +181,7 @@ function AppContent({
   const [platform, setPlatform] = useState<Platform>()
   const [info, setInfo] = useState<VideoInfo>()
   const [choices, setChoices] = useState<DownloadChoice[]>([])
+  const [jobFlags, setJobFlags] = useState<JobFlags>({autoOptimize, subs, start, end, keepOriginal})
   const [optHevc, setOptHevc] = useState(Boolean(optimizeOptions.hevc))
   const [optHeight, setOptHeight] = useState(optimizeOptions.height)
   const [optMaxSize, setOptMaxSize] = useState<number | undefined>(optimizeOptions.maxSize)
@@ -278,18 +240,22 @@ function AppContent({
         }
         setChoices(items)
         highlightRef.current = 0
-        if (autoOptimize) showPresets()
+        if (jobFlags.autoOptimize) showPresets()
         else setPhase({name: 'picking'})
       } catch (error) {
         if (controller.signal.aborted) return
         setPhase({name: 'error', message: error instanceof Error ? error.message : String(error)})
       }
     },
-    [options, autoOptimize, showPresets],
+    [options, jobFlags.autoOptimize, showPresets],
   )
 
+  const initialProbeRan = useRef(false)
   useEffect(() => {
-    if (initialUrl) void startProbe(initialUrl)
+    if (initialUrl && !initialProbeRan.current) {
+      initialProbeRan.current = true
+      void startProbe(initialUrl)
+    }
   }, [initialUrl, startProbe])
 
   const resetToInput = useCallback(() => {
@@ -302,6 +268,16 @@ function AppContent({
     setPhase({name: 'input'})
   }, [])
 
+  // Clear one-shot launch flags (trim range, subs, keepOriginal, autoOptimize)
+  // when starting another unrelated download from the done screen.
+  const startAnother = useCallback(() => {
+    setJobFlags({})
+    setOptHevc(Boolean(optimizeOptions.hevc))
+    setOptHeight(optimizeOptions.height)
+    setOptMaxSize(optimizeOptions.maxSize)
+    resetToInput()
+  }, [optimizeOptions.hevc, optimizeOptions.height, optimizeOptions.maxSize, resetToInput])
+
   const cancelRun = useCallback(() => {
     abortRef.current?.abort()
     resetToInput()
@@ -309,7 +285,7 @@ function AppContent({
   }, [resetToInput, url])
 
   const back = () => {
-    if (phase.name === 'preset' && info && !autoOptimize && isProbablyUrl(url)) {
+    if (phase.name === 'preset' && info && !jobFlags.autoOptimize && isProbablyUrl(url)) {
       highlightRef.current = 0
       setPhase({name: 'picking'})
     } else if (phase.name === 'probing' || phase.name === 'downloading' || phase.name === 'preset') cancelRun()
@@ -332,6 +308,7 @@ function AppContent({
       const ok = writeClipboard(phase.filepath)
       setPhase({...phase, notice: ok ? 'copied path to clipboard' : 'could not copy path'})
     } else if (action === 'optimize') {
+      setJobFlags({})
       setUrl(phase.filepath)
       setInfo(undefined)
       infoJsonRef.current = undefined
@@ -349,7 +326,11 @@ function AppContent({
         back()
         return
       }
-      if (key.return && (phase.name === 'error' || phase.name === 'done')) {
+      if (key.return && phase.name === 'done') {
+        startAnother()
+        return
+      }
+      if (key.return && phase.name === 'error') {
         resetToInput()
         return
       }
@@ -429,9 +410,9 @@ function AppContent({
             choice,
             outDir: options.output,
             cookies: options.cookies,
-            subs,
-            start,
-            end,
+            subs: jobFlags.subs,
+            start: jobFlags.start,
+            end: jobFlags.end,
           }
           try {
             // reuse the probe's metadata — starts immediately instead of re-extracting
@@ -449,9 +430,9 @@ function AppContent({
           hevc: optHevc,
           height: optHeight,
           maxSize: optMaxSize,
-          start: remote ? undefined : start,
-          end: remote ? undefined : end,
-          subs: Boolean(subs),
+          start: remote ? undefined : jobFlags.start,
+          end: remote ? undefined : jobFlags.end,
+          subs: Boolean(jobFlags.subs),
         }
         const result =
           compression && ffmpegLocation
@@ -465,7 +446,7 @@ function AppContent({
               )
             : {filepath}
         controller.signal.throwIfAborted()
-        if (remote && compression && keepOriginal === false && result.filepath !== filepath) {
+        if (remote && compression && jobFlags.keepOriginal === false && result.filepath !== filepath) {
           await fs.rm(filepath, {force: true}).catch(() => {})
         }
         onOutcome(result)
@@ -500,7 +481,8 @@ function AppContent({
       if (phase.name === 'input') return () => handleUrlSubmit(urlInput)
       if (phase.name === 'preset') return () => handlePreset(presetItems[highlightRef.current]!)
       if (phase.name === 'picking') return () => handlePick({value: highlightRef.current})
-      if (phase.name === 'error' || phase.name === 'done') return resetToInput
+      if (phase.name === 'done') return startAnother
+      if (phase.name === 'error') return resetToInput
     }
     return undefined // ↑↓ / ↑ stay keyboard-only
   }
@@ -520,7 +502,7 @@ function AppContent({
     }
   }
   if (phase.name === 'done') {
-    clickTargets.push({match: DONE_LABEL, padX: 4, padY: 1, action: resetToInput})
+    clickTargets.push({match: DONE_LABEL, padX: 4, padY: 1, action: startAnother})
   }
   for (const [key, label] of hints) {
     const action = hintAction(key)
@@ -534,6 +516,7 @@ function AppContent({
       const span = frameRowSpan(y - 1)
       if (span && x >= span[0] - 1 && x <= span[1] + 1) {
         if (phase.name === 'probing' || phase.name === 'downloading') cancelRun()
+        else if (phase.name === 'done') startAnother()
         else if (phase.name !== 'input') resetToInput()
         return
       }
@@ -552,219 +535,62 @@ function AppContent({
       <Gap />
 
       {phase.name === 'input' && (
-        <Box flexDirection="column" alignItems="center">
-          <FramedInput title="Paste a link or drop a video" width={boxWidth} button={YOINK_BUTTON}>
-            <TextInput
-              value={urlInput}
-              onChange={setUrlInput}
-              onSubmit={handleUrlSubmit}
-              placeholder="https://youtube.com/watch?v=…"
-              width={boxWidth - 6}
-              history={history}
-              submitOnPaste={text => text.split(/\s+/).every(isProbablyUrl) || Boolean(localFile(text))}
-              onTab={() => {
-                if (clipboardOffered) setUrlInput(clipboardUrl!)
-              }}
-            />
-          </FramedInput>
-          {phase.warning ? (
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>
-              ✗ {phase.warning}
-            </Text>
-          ) : clipboardOffered ? (
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>
-              link in your clipboard — ⇥ to paste it
-            </Text>
-          ) : clipboardAccepted ? (
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>
-              from your clipboard — ↵ to yoink it
-            </Text>
-          ) : null}
-        </Box>
+        <InputScreen
+          boxWidth={boxWidth}
+          urlInput={urlInput}
+          onChange={setUrlInput}
+          onSubmit={handleUrlSubmit}
+          history={history}
+          warning={phase.warning}
+          clipboardOffered={clipboardOffered}
+          clipboardAccepted={clipboardAccepted}
+          clipboardUrl={clipboardUrl}
+        />
       )}
 
-      {phase.name === 'probing' && (
-        <Box flexDirection="column" alignItems="center">
-          <FramedInput
-            title={platform ? platform.label : 'Paste a link'}
-            width={boxWidth}
-            button={YOINK_BUTTON}
-            buttonDim
-          >
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>
-              {url.length > boxWidth - 8 ? `${url.slice(0, boxWidth - 9)}…` : url}
-            </Text>
-          </FramedInput>
-        </Box>
-      )}
+      {phase.name === 'probing' && <ProbingScreen boxWidth={boxWidth} platform={platform} url={url} />}
 
       {phase.name === 'preset' && (
-        <Box flexDirection="column" alignItems="center">
-          <Text bold color={theme.primary}>
-            {truncate(info?.title ?? path.basename(url), boxWidth)}
-          </Text>
-          <Text color={theme.gray}>
-            {optHeight ? `Up to ${optHeight}p` : 'Original resolution'}
-            {' · '}
-            {optHevc ? 'HEVC MP4' : 'MP4'}
-            {optMaxSize ? ` · ≤ ${formatBytes(optMaxSize)}` : ''}
-            {keepOriginal === false && isProbablyUrl(url) ? ' · discards source' : ' · keeps original'}
-          </Text>
-          <Gap />
-          <Panel title="Optimize" width={Math.min(40, boxWidth)}>
-            <SelectInput
-              indicatorComponent={ChoiceIndicator}
-              itemComponent={ChoiceItem}
-              items={presetItems}
-              initialIndex={presetIndex}
-              onSelect={handlePreset}
-              onHighlight={item => (highlightRef.current = presetItems.indexOf(item))}
-            />
-          </Panel>
-        </Box>
+        <PresetScreen
+          boxWidth={boxWidth}
+          url={url}
+          info={info}
+          optHeight={optHeight}
+          optHevc={optHevc}
+          optMaxSize={optMaxSize}
+          keepOriginal={jobFlags.keepOriginal}
+          presetItems={presetItems}
+          presetIndex={presetIndex}
+          onSelect={handlePreset}
+          onHighlight={item => (highlightRef.current = presetItems.indexOf(item))}
+        />
       )}
 
       {phase.name === 'picking' && platform && (
-        <Box width={contentWidth}>
-          <Box flexDirection="column" flexGrow={1} flexBasis={0} paddingTop={1} paddingRight={3}>
-            {/* wrapped by hand so continuation lines stay flush left —
-                ink's wrapping keeps the break's space as a 1-cell indent */}
-            {wrapText(info?.title ?? '', Math.max(10, contentWidth - 41)).map((line, index) => (
-              <Text key={index} bold color={theme.primary}>
-                {line}
-              </Text>
-            ))}
-            <Gap />
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>
-              ▸ {platform.label}
-              {info?.duration ? ` · ${formatDuration(info.duration)}` : ''}
-              {info?.uploader ? ` · ${info.uploader}` : ''}
-            </Text>
-          </Box>
-          <Panel title="Download" width={38}>
-            <SelectInput
-              indicatorComponent={ChoiceIndicator}
-              itemComponent={ChoiceItem}
-              items={downloadItems.map((label, index) => ({
-                key: String(index),
-                label,
-                value: index,
-              }))}
-              onSelect={handlePick}
-              onHighlight={item => (highlightRef.current = item.value)}
-            />
-          </Panel>
-        </Box>
+        <PickingScreen
+          contentWidth={contentWidth}
+          platform={platform}
+          info={info}
+          downloadItems={downloadItems}
+          onSelect={handlePick}
+          onHighlight={item => (highlightRef.current = item.value)}
+        />
       )}
 
       {phase.name === 'downloading' && (
-        <Box flexDirection="column" alignItems="center">
-          <Text color={theme.gray} dimColor={theme.dimSecondary}>
-            {info?.title ? `${truncate(info.title, 42)} · ` : ''}
-            {phase.choice.label}
-          </Text>
-          <Gap />
-          {/* every branch is exactly three rows — bar, gap, meta — so the layout never jumps */}
-          {phase.processing && phase.conversion ? (
-            <>
-              <ProgressBar percent={phase.conversion.fraction} />
-              <Gap />
-              <Text color={theme.gray}>{conversionLabel(phase.conversion)}</Text>
-            </>
-          ) : phase.processing ? (
-            <>
-              <ProgressBar percent={1} />
-              <Gap />
-              <Text>
-                <Text color={theme.primary}>
-                  <Spinner type="dots" />
-                </Text>
-                <Text color={theme.gray} dimColor={theme.dimSecondary}>
-                  {' '}
-                  processing…
-                </Text>
-              </Text>
-            </>
-          ) : phase.progress?.totalBytes ? (
-            <>
-              <ProgressBar percent={phase.progress.downloadedBytes / phase.progress.totalBytes} />
-              <Gap />
-              <Text color={theme.gray} dimColor={theme.dimSecondary}>
-                {downloadMeta(phase.progress)}
-              </Text>
-            </>
-          ) : phase.progress ? (
-            <>
-              <Text>
-                <Text color={theme.primary}>
-                  <Spinner type="dots" />
-                </Text>
-                <Text color={theme.gray} dimColor={theme.dimSecondary}>
-                  {' '}
-                  downloading…
-                </Text>
-              </Text>
-              <Gap />
-              <Text color={theme.gray} dimColor={theme.dimSecondary}>
-                {indeterminateMeta(phase.progress)}
-              </Text>
-            </>
-          ) : (
-            <>
-              <ProgressBar percent={0} />
-              <Gap />
-              <Text>
-                <Text color={theme.primary}>
-                  <Spinner type="dots" />
-                </Text>
-                <Text color={theme.gray} dimColor={theme.dimSecondary}>
-                  {phase.refreshing ? ' link expired — grabbing a fresh one…' : ' starting download…'}
-                </Text>
-              </Text>
-            </>
-          )}
-        </Box>
+        <DownloadingScreen
+          info={info}
+          choice={phase.choice}
+          processing={phase.processing}
+          conversion={phase.conversion}
+          progress={phase.progress}
+          refreshing={phase.refreshing}
+        />
       )}
 
-      {phase.name === 'done' && (
-        <Box flexDirection="column" alignItems="center">
-          <Text>
-            <Text bold color={theme.primary}>
-              ✓ yoinked!{' '}
-            </Text>
-            <Text color={theme.primary}>find your file in:</Text>
-          </Text>
-          {phase.summary && <Text color={theme.primary}>{phase.summary}</Text>}
-          <Text color={theme.gray} dimColor={theme.dimSecondary}>
-            {shortenPath(phase.filepath, os.homedir(), 60)}
-          </Text>
-          {phase.notice && (
-            <Text color={theme.gray} dimColor={theme.dimSecondary}>
-              {phase.notice}
-            </Text>
-          )}
-          <Gap />
-          <Box
-            borderStyle="round"
-            borderColor={theme.gray}
-            borderDimColor={theme.dimSecondary}
-            borderBackgroundColor={theme.background}
-            paddingX={3}
-          >
-            <Text bold color={theme.primary}>
-              {DONE_LABEL}
-            </Text>
-          </Box>
-        </Box>
-      )}
+      {phase.name === 'done' && <DoneScreen filepath={phase.filepath} summary={phase.summary} notice={phase.notice} />}
 
-      {phase.name === 'error' && (
-        <Box flexDirection="column" alignItems="center" width={Math.max(10, Math.min(columns - 6, 72))}>
-          <Text bold color={theme.primary}>
-            ✗ {phase.message}
-          </Text>
-        </Box>
-      )}
+      {phase.name === 'error' && <ErrorScreen columns={columns} message={phase.message} />}
 
       {hints.length > 0 ? (
         <>

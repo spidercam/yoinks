@@ -13,18 +13,34 @@ export function conversionLabel(p: Conversion) {
   return `converting · ${p.speed.toFixed(1)}×${p.eta ? ` · ${formatEta(p.eta)} left` : ''}`
 }
 
-export async function doctor() {
-  console.log('Node', process.version, process.execPath)
-  console.log('CLI', process.argv[1])
-  const ffmpeg = await findFfmpeg()
-  const ytdlp = await ensureYtDlp(console.error)
-  console.log(ytdlp, execFileSync(ytdlp, ['--version'], {encoding: 'utf8'}).trim())
+export type DoctorDeps = {
+  findFfmpeg?: typeof findFfmpeg
+  ensureYtDlp?: typeof ensureYtDlp
+  execFileSync?: typeof execFileSync
+  log?: (...args: unknown[]) => void
+  error?: (...args: unknown[]) => void
+  platform?: NodeJS.Platform
+}
+
+export async function doctor(deps: DoctorDeps = {}) {
+  const _findFfmpeg = deps.findFfmpeg ?? findFfmpeg
+  const _ensureYtDlp = deps.ensureYtDlp ?? ensureYtDlp
+  const _execFileSync = deps.execFileSync ?? execFileSync
+  const log = deps.log ?? console.log
+  const error = deps.error ?? console.error
+  const platform = deps.platform ?? process.platform
+
+  log('Node', process.version, process.execPath)
+  log('CLI', process.argv[1])
+  const ffmpeg = await _findFfmpeg()
+  const ytdlp = await _ensureYtDlp(error)
+  log(ytdlp, _execFileSync(ytdlp, ['--version'], {encoding: 'utf8'}).trim())
   if (!ffmpeg) throw new Error('Missing FFmpeg')
-  console.log(ffmpeg, execFileSync(ffmpeg, ['-version'], {encoding: 'utf8'}).split('\n')[0])
-  if (process.platform === 'darwin') {
-    const encoders = execFileSync(ffmpeg, ['-hide_banner', '-encoders'], {encoding: 'utf8'})
-    console.log('VideoToolbox H.264 encoder listed:', encoders.includes('h264_videotoolbox'))
-    console.log('VideoToolbox HEVC encoder listed:', encoders.includes('hevc_videotoolbox'))
+  log(ffmpeg, _execFileSync(ffmpeg, ['-version'], {encoding: 'utf8'}).split('\n')[0])
+  if (platform === 'darwin') {
+    const encoders = _execFileSync(ffmpeg, ['-hide_banner', '-encoders'], {encoding: 'utf8'})
+    log('VideoToolbox H.264 encoder listed:', encoders.includes('h264_videotoolbox'))
+    log('VideoToolbox HEVC encoder listed:', encoders.includes('hevc_videotoolbox'))
   }
 }
 
@@ -39,11 +55,39 @@ export type BatchOptions = {
   concurrency?: number
 }
 
-export async function batch(urls: string[], options: ReturnType<typeof preferences>, opts?: BatchOptions) {
+export type BatchDeps = {
+  findFfmpeg?: typeof findFfmpeg
+  ensureYtDlp?: typeof ensureYtDlp
+  downloadAll?: typeof downloadAll
+  optimize?: typeof optimize
+  addToHistory?: typeof addToHistory
+  localFile?: typeof localFile
+  rm?: typeof fs.rm
+  log?: (...args: unknown[]) => void
+  error?: (...args: unknown[]) => void
+}
+
+export async function batch(
+  urls: string[],
+  options: ReturnType<typeof preferences>,
+  opts?: BatchOptions,
+  deps: BatchDeps = {},
+) {
+  const _findFfmpeg = deps.findFfmpeg ?? findFfmpeg
+  const _ensureYtDlp = deps.ensureYtDlp ?? ensureYtDlp
+  const _downloadAll = deps.downloadAll ?? downloadAll
+  const _optimize = deps.optimize ?? optimize
+  const _addToHistory = deps.addToHistory ?? addToHistory
+  const _localFile = deps.localFile ?? localFile
+  const _rm = deps.rm ?? fs.rm
+  const log = deps.log ?? console.log
+  const error = deps.error ?? console.error
+
   const controller = new AbortController()
   const cancel = () => controller.abort()
   process.once('SIGINT', cancel)
   const concurrency = Math.max(1, Math.min(opts?.concurrency ?? 1, urls.length || 1))
+  const parallel = concurrency > 1
   const inlineProgress = concurrency === 1
   let wroteInline = false
   const writeInline = (text: string) => {
@@ -59,10 +103,10 @@ export async function batch(urls: string[], options: ReturnType<typeof preferenc
   try {
     let ytdlpPromise: Promise<string> | undefined
     const getYtDlp = () => {
-      ytdlpPromise ??= ensureYtDlp(console.error, controller.signal)
+      ytdlpPromise ??= _ensureYtDlp(error, controller.signal)
       return ytdlpPromise
     }
-    const ffmpegLocation = await findFfmpeg()
+    const ffmpegLocation = await _findFfmpeg()
     if (!ffmpegLocation) throw new Error('Missing FFmpeg')
     const choice = directChoice(opts?.optimize ? {...options, format: 'original', height: 0} : options)
     const optSettings: OptimizeOptions = opts?.optimizeOptions ?? {output: options.output, height: 0}
@@ -72,12 +116,14 @@ export async function batch(urls: string[], options: ReturnType<typeof preferenc
       if (controller.signal.aborted) return
       const remote = isProbablyUrl(url)
       const label = !remote ? localPreset : (opts?.optimize ?? choice.label)
-      console.error(`[${index + 1}/${urls.length}] ${label}${remote && opts?.playlist ? ' · playlist' : ''}`)
+      const itemTag = `[${index + 1}/${urls.length}]`
+      const itemContext = `${itemTag} ${url}`
+      error(`${itemTag} ${label}${remote && opts?.playlist ? ' · playlist' : ''}${parallel ? ` · ${url}` : ''}`)
       try {
         const ytdlp = remote ? await getYtDlp() : ''
         const files = !remote
-          ? [localFile(url, {anyFile: true}) ?? url]
-          : await downloadAll(
+          ? [_localFile(url, {anyFile: true}) ?? url]
+          : await _downloadAll(
               {
                 url,
                 choice,
@@ -103,29 +149,30 @@ export async function batch(urls: string[], options: ReturnType<typeof preferenc
               controller.signal,
             )
         finishInline()
-        if (remote) addToHistory(url)
+        if (remote) _addToHistory(url)
         for (const file of files) {
           if (!opts?.optimize && remote) {
-            console.log(file)
+            log(file)
             continue
           }
           // For remote downloads, trimming was already applied by yt-dlp --download-sections.
           const itemOptSettings: OptimizeOptions = remote
             ? {...optSettings, start: undefined, end: undefined, subs: Boolean(opts?.subs)}
             : {...optSettings, start: opts?.start, end: opts?.end, subs: Boolean(opts?.subs)}
-          const result = await optimize(file, ffmpegLocation, localPreset, itemOptSettings, controller.signal, p =>
+          const result = await _optimize(file, ffmpegLocation, localPreset, itemOptSettings, controller.signal, p =>
             writeInline(p ? `${Math.round(p.fraction * 100)}% ${conversionLabel(p)}` : 'Optimizing…'),
           )
           finishInline()
           if (remote && opts?.keepOriginal === false && result.filepath !== file) {
-            await fs.rm(file, {force: true}).catch(() => {})
+            await _rm(file, {force: true}).catch(() => {})
           }
-          console.error(result.summary)
-          console.log(result.filepath)
+          error(parallel ? `${itemContext}: ${result.summary}` : result.summary)
+          log(result.filepath)
         }
-      } catch (error) {
+      } catch (err) {
         finishInline()
-        console.error(error instanceof Error ? error.message : String(error))
+        const message = err instanceof Error ? err.message : String(err)
+        error(parallel ? `${itemContext}: ${message}` : message)
         process.exitCode = 1
       }
     }
