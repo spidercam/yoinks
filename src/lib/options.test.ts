@@ -4,8 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {parseArgs} from './args.js'
-import {preferences, directChoice} from './options.js'
 import {publish} from './files.js'
+import {directChoice, preferences} from './options.js'
 
 test('preferences persist only on request and CLI flags override saved settings', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-settings-'))
@@ -28,6 +28,19 @@ test('preferences persist only on request and CLI flags override saved settings'
   assert.equal(directChoice(read('--audio')).kind, 'audio')
   assert.equal(directChoice(read('--best', '--mp4')).kind, 'video')
   assert.match(directChoice(read()).args[1], /720/)
+})
+
+test('preferences rejects malformed JSON and non-object shapes cleanly', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-bad-prefs-'))
+  t.after(() => fs.rm(dir, {recursive: true, force: true}))
+  const file = path.join(dir, 'settings.json')
+  for (const content of ['{bad json', 'null', '[]', '"string"', '{"output": 123}']) {
+    await fs.writeFile(file, content)
+    assert.throws(
+      () => preferences(parseArgs([]), file),
+      new RegExp(`Invalid preferences in ${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+    )
+  }
 })
 
 test('concurrent downloads never overwrite existing files', async t => {

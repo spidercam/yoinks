@@ -3,11 +3,26 @@ import os from 'node:os'
 import path from 'node:path'
 import {isThemeMode, type ThemeMode} from '../theme.js'
 import type {CliArgs, Preferences} from './args.js'
-import {presets, type Preset} from './optimize.js'
+import {type Preset, presets} from './optimize.js'
 import type {DownloadChoice} from './ytdlp.js'
 
 export function preferences(args: CliArgs, file = path.join(os.homedir(), '.config/yoinks/preferences.json')) {
-  const saved: Preferences = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+  let saved: Preferences = {}
+  if (fs.existsSync(file)) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    } catch {
+      throw new Error(`Invalid preferences in ${file}`)
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`Invalid preferences in ${file}`)
+    }
+    saved = parsed as Preferences
+  }
+  if (saved.output !== undefined && typeof saved.output !== 'string') {
+    throw new Error(`Invalid preferences in ${file}`)
+  }
   const rawCookies =
     args.cookies !== undefined
       ? args.cookies === 'none' || args.cookies === 'off'

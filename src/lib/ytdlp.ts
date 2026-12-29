@@ -1,4 +1,4 @@
-import {execFileSync, spawn, type ChildProcess} from 'node:child_process'
+import {type ChildProcess, execFileSync, spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream, rmSync} from 'node:fs'
 import fs from 'node:fs/promises'
@@ -8,7 +8,7 @@ import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
 import {publish} from './files.js'
 import {formatBytes} from './format.js'
-import {ensureQuickTimeCompatible, formatTimestamp, validateVideo, type Conversion} from './quicktime.js'
+import {type Conversion, ensureQuickTimeCompatible, formatTimestamp, validateVideo} from './quicktime.js'
 
 const YOINKS_DIR = path.join(os.homedir(), '.yoinks', 'bin')
 const RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
@@ -52,16 +52,11 @@ function commandWorks(cmd: string, args: string[]): Promise<boolean> {
   })
 }
 
-async function downloadYtDlpBinary(dest: string, signal?: AbortSignal): Promise<string> {
+export async function downloadYtDlpBinary(dest: string, signal?: AbortSignal): Promise<string> {
   await fs.mkdir(path.dirname(dest), {recursive: true})
   const asset = ytDlpAssetName()
-  const [binaryResponse, sumsResponse] = await Promise.all([
-    fetch(`${RELEASE_BASE}/${asset}`, {signal}),
-    fetch(`${RELEASE_BASE}/SHA2-256SUMS`, {signal}),
-  ])
-  if (!binaryResponse.ok || !binaryResponse.body) {
-    throw new Error(`Could not download yt-dlp (${binaryResponse.status}). Check your connection and try again.`)
-  }
+  const sumsUrl = `${RELEASE_BASE}/SHA2-256SUMS`
+  const sumsResponse = await fetch(sumsUrl, {signal})
   if (!sumsResponse.ok) {
     throw new Error(`Could not fetch yt-dlp checksums (${sumsResponse.status}). Check your connection and try again.`)
   }
@@ -69,8 +64,13 @@ async function downloadYtDlpBinary(dest: string, signal?: AbortSignal): Promise<
   if (!expectedHash) {
     throw new Error(`Could not find SHA-256 checksum for ${asset}.`)
   }
+  const binaryUrl = new URL(asset, sumsResponse.url || sumsUrl).href
+  const binaryResponse = await fetch(binaryUrl, {signal})
+  if (!binaryResponse.ok || !binaryResponse.body) {
+    throw new Error(`Could not download yt-dlp (${binaryResponse.status}). Check your connection and try again.`)
+  }
 
-  const tmp = `${dest}.download`
+  const tmp = `${dest}.${process.pid}.${Date.now()}.download`
   try {
     await pipeline(Readable.fromWeb(binaryResponse.body as never), createWriteStream(tmp), {signal})
     await verifyFileSha256(tmp, expectedHash)
@@ -135,7 +135,12 @@ export async function updateYtDlp(onStatus: (message: string) => void): Promise<
   const local = path.join(YOINKS_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
   if (await commandWorks(local, ['--version'])) {
     onStatus('Updating bundled yt-dlp…')
-    await downloadYtDlpBinary(local)
+    try {
+      await downloadYtDlpBinary(local)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      onStatus(`Could not update bundled yt-dlp: ${detail}`)
+    }
   }
 }
 
@@ -313,6 +318,7 @@ export type DownloadHandlers = {
 
 const PROGRESS_PREFIX = 'YOINK|'
 const PROGRESS_TEMPLATE = `${PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s`
+const FILE_PREFIX = 'YOINK_FILE:'
 
 const activeChildren = new Set<ChildProcess>()
 process.on('exit', () => {
@@ -411,7 +417,7 @@ async function runDownload(
     '--progress-template',
     `download:${PROGRESS_TEMPLATE}`,
     '--print',
-    'after_move:filepath',
+    `after_move:${FILE_PREFIX}%(filepath)s`,
     '--no-simulate',
     '-o',
     path.join(opts.outDir, outputTemplate),
@@ -430,35 +436,39 @@ async function runDownload(
     let totalParts = 1
     let lastDownloaded = 0
     let buffer = ''
+    const processLine = (rawLine: string) => {
+      const line = rawLine.trim()
+      if (!line) return
+      if (line.startsWith(PROGRESS_PREFIX)) {
+        const [downloaded, total, totalEstimate, speed, eta] = line.slice(PROGRESS_PREFIX.length).split('|')
+        const downloadedBytes = toNumber(downloaded) ?? 0
+        if (downloadedBytes < lastDownloaded) part++
+        lastDownloaded = downloadedBytes
+        handlers.onProgress({
+          downloadedBytes,
+          totalBytes: toNumber(total) ?? toNumber(totalEstimate),
+          speed: toNumber(speed),
+          eta: toNumber(eta),
+          part,
+          totalParts,
+        })
+      } else if (line.includes('Downloading 1 format(s):')) {
+        // "[info] xxx: Downloading 1 format(s): 395+251" — each id is one file
+        part = 0
+        lastDownloaded = 0
+        totalParts = (line.split('format(s):')[1] ?? '').trim().split('+').length
+      } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
+        handlers.onProcessing()
+      } else if (line.startsWith(FILE_PREFIX)) {
+        const filepath = line.slice(FILE_PREFIX.length)
+        if (filepath && !filepaths.includes(filepath)) filepaths.push(filepath)
+      }
+    }
     child.stdout.on('data', (chunk: Buffer) => {
       buffer += chunk.toString()
       const lines = buffer.split('\n')
       buffer = lines.pop() ?? ''
-      for (const rawLine of lines) {
-        const line = rawLine.trim()
-        if (!line) continue
-        if (line.startsWith(PROGRESS_PREFIX)) {
-          const [downloaded, total, totalEstimate, speed, eta] = line.slice(PROGRESS_PREFIX.length).split('|')
-          const downloadedBytes = toNumber(downloaded) ?? 0
-          if (downloadedBytes < lastDownloaded) part++
-          lastDownloaded = downloadedBytes
-          handlers.onProgress({
-            downloadedBytes,
-            totalBytes: toNumber(total) ?? toNumber(totalEstimate),
-            speed: toNumber(speed),
-            eta: toNumber(eta),
-            part,
-            totalParts,
-          })
-        } else if (line.includes('Downloading 1 format(s):')) {
-          // "[info] xxx: Downloading 1 format(s): 395+251" — each id is one file
-          totalParts = (line.split('format(s):')[1] ?? '').trim().split('+').length
-        } else if (line.includes('[Merger]') || line.includes('[ExtractAudio]')) {
-          handlers.onProcessing()
-        } else if (path.isAbsolute(line) && !filepaths.includes(line)) {
-          filepaths.push(line)
-        }
-      }
+      for (const rawLine of lines) processLine(rawLine)
     })
     child.stderr.on('data', chunk => (stderr += chunk))
     child.on('error', error => {
@@ -467,6 +477,10 @@ async function runDownload(
     })
     child.on('close', code => {
       activeChildren.delete(child)
+      if (buffer) {
+        processLine(buffer)
+        buffer = ''
+      }
       if (signal?.aborted) {
         reject(new Error('Download cancelled.'))
         return

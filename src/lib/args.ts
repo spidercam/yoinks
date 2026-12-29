@@ -1,6 +1,6 @@
 import {isThemeMode, type ThemeMode} from '../theme.js'
 import {localFile} from './local.js'
-import {parseByteSize, presets, type Preset} from './optimize.js'
+import {type Preset, parseByteSize, presets} from './optimize.js'
 import {isProbablyUrl} from './platforms.js'
 import {parseTimestamp} from './quicktime.js'
 
@@ -37,9 +37,20 @@ export type CliArgs = Preferences & {
 export function parseArgs(args: string[]): CliArgs {
   const result: CliArgs = {help: false, version: false}
   const positional: string[] = []
+  let endOfOptions = false
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!
+    if (!endOfOptions && arg === '--') {
+      endOfOptions = true
+      continue
+    }
+    if (endOfOptions) {
+      const parts = arg.trim().split(/\s+/)
+      if (parts.every(isProbablyUrl)) positional.push(...parts)
+      else positional.push(localFile(arg) ?? arg)
+      continue
+    }
     if (arg === '-h' || arg === '--help') {
       result.help = true
     } else if (arg === '-v' || arg === '--version') {

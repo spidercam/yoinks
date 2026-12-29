@@ -1,6 +1,6 @@
+import {constants} from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import {constants} from 'node:fs'
 
 // Reserve the name atomically, including when two downloads finish together.
 export async function publish(source: string, target: string) {

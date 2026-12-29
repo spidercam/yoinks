@@ -7,7 +7,7 @@ import test from 'node:test'
 import {pathToFileURL} from 'node:url'
 import {parseArgs} from './args.js'
 import {localFile} from './local.js'
-import {optimize, parseByteSize} from './optimize.js'
+import {escapeX265ParamValue, optimize, parseByteSize} from './optimize.js'
 import {findFfmpeg} from './ytdlp.js'
 
 test('optimization accepts paths as single arguments and validates presets and formats', () => {
@@ -19,7 +19,15 @@ test('optimization accepts paths as single arguments and validates presets and f
   assert.equal(args.height, 720)
   assert.equal(parseArgs(['--preset', 'light', '--optimize', url]).optimize, 'light')
   assert.equal(parseArgs(['--preset=maximum', url]).direct, true)
-  for (const flag of ['--preset', '--preset=fast', '--audio', '--original', '--max-size', '--max-size=0MB', '--max-size=abc']) {
+  for (const flag of [
+    '--preset',
+    '--preset=fast',
+    '--audio',
+    '--original',
+    '--max-size',
+    '--max-size=0MB',
+    '--max-size=abc',
+  ]) {
     assert.ok(parseArgs(['--optimize', url, flag]).error)
   }
   const hevcArgs = parseArgs(['--hevc', url])
@@ -66,11 +74,22 @@ test('compression caps height, preserves existing files and cleans up after fail
   const source = path.join(output, 'my video.avi')
   const existing = path.join(output, 'my video.optimized.mp4')
   await fs.writeFile(existing, 'keep')
-  execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=10',
-    '-t', '1', '-c:v', 'rawvideo', source])
+  execFileSync(ffmpeg, [
+    '-v',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc2=size=640x360:rate=10',
+    '-t',
+    '1',
+    '-c:v',
+    'rawvideo',
+    source,
+  ])
   const original = await fs.readFile(source)
-  const run = (file: string) => optimize(file, ffmpeg, 'balanced', {output, height: 180},
-    new AbortController().signal, () => {})
+  const run = (file: string) =>
+    optimize(file, ffmpeg, 'balanced', {output, height: 180}, new AbortController().signal, () => {})
   const result = await run(source)
   assert.equal(result.filepath, path.join(output, 'my video.optimized (2).mp4'))
   assert.match(result.summary, /% saved/)
@@ -87,29 +106,65 @@ test('compression caps height, preserves existing files and cleans up after fail
   assert.match(skipped.summary, /kept original only/)
   assert.equal((await fs.readdir(output)).length, 4)
 
-  const hevcResult = await optimize(source, ffmpeg, 'balanced', {output, height: 180, hevc: true},
-    new AbortController().signal, () => {})
+  const hevcResult = await optimize(
+    source,
+    ffmpeg,
+    'balanced',
+    {output, height: 180, hevc: true},
+    new AbortController().signal,
+    () => {},
+  )
   const hevcProbe = spawnSync(ffmpeg, ['-hide_banner', '-i', hevcResult.filepath], {encoding: 'utf8'})
   assert.match(hevcProbe.stderr, /Video: hevc.*hvc1.*320x180/)
 
   const maxTarget = 120 * 1024
-  const maxSizeResult = await optimize(source, ffmpeg, 'balanced', {output, height: 180, maxSize: maxTarget},
-    new AbortController().signal, () => {})
+  const maxSizeResult = await optimize(
+    source,
+    ffmpeg,
+    'balanced',
+    {output, height: 180, maxSize: maxTarget},
+    new AbortController().signal,
+    () => {},
+  )
   assert.ok((await fs.stat(maxSizeResult.filepath)).size <= maxTarget)
   await assert.rejects(
-    optimize(source, ffmpeg, 'balanced', {output, height: 180, maxSize: 1024},
-      new AbortController().signal, () => {}),
+    optimize(source, ffmpeg, 'balanced', {output, height: 180, maxSize: 1024}, new AbortController().signal, () => {}),
     /too small/,
   )
 
   // Pre-flight short-circuit when source already fits --max-size with no resize/HEVC/trim
-  const alreadyFits = await optimize(tiny, ffmpeg, 'balanced', {output, height: 0, maxSize: 1024 * 1024},
-    new AbortController().signal, () => {})
+  const alreadyFits = await optimize(
+    tiny,
+    ffmpeg,
+    'balanced',
+    {output, height: 0, maxSize: 1024 * 1024},
+    new AbortController().signal,
+    () => {},
+  )
   assert.equal(alreadyFits.filepath, tiny)
   assert.match(alreadyFits.summary, /already under/)
 
   // Trimming support
-  const trimmed = await optimize(source, ffmpeg, 'balanced', {output, height: 180, start: 0, end: 0.5},
-    new AbortController().signal, () => {})
+  const trimmed = await optimize(
+    source,
+    ffmpeg,
+    'balanced',
+    {output, height: 180, start: 0, end: 0.5},
+    new AbortController().signal,
+    () => {},
+  )
   assert.match(trimmed.summary, /trimmed/)
+
+  // HEVC 2-pass with colons in output path
+  assert.equal(escapeX265ParamValue('a:b\\c'), 'a\\:b\\\\c')
+  const colonDir = path.join(output, 'dir:with:colons')
+  const hevcMax = await optimize(
+    source,
+    ffmpeg,
+    'balanced',
+    {output: colonDir, height: 180, hevc: true, maxSize: maxTarget},
+    new AbortController().signal,
+    () => {},
+  )
+  assert.ok((await fs.stat(hevcMax.filepath)).size <= maxTarget)
 })

@@ -84,9 +84,10 @@ async function run() {
   }
   if (args.command === 'update') {
     const script = fileURLToPath(new URL('../install.sh', import.meta.url))
-    const prefix = path.resolve(path.dirname(script), '../../..')
     if (path.basename(path.dirname(path.dirname(script))) !== 'node_modules')
       throw new Error('Use install.sh to install from a source checkout.')
+    const parent = path.resolve(path.dirname(script), '../..')
+    const prefix = path.basename(parent) === 'lib' ? path.dirname(parent) : parent
     execFileSync('sh', [script], {stdio: 'inherit', env: {...process.env, YOINKS_PREFIX: prefix}})
     await updateYtDlp(console.log)
     return
@@ -111,7 +112,8 @@ async function run() {
     let input = ''
     for await (const chunk of process.stdin) input += chunk
     urls.push(...input.split(args.optimize ? /\r?\n/ : /\s+/).filter(Boolean))
-    if (!urls.length || (!args.optimize && !urls.every(isProbablyUrl))) throw new Error('Expected HTTP(S) URLs on stdin.')
+    if (!urls.length || (!args.optimize && !urls.every(isProbablyUrl)))
+      throw new Error('Expected HTTP(S) URLs on stdin.')
   }
   const batchOpts = {
     playlist: args.playlist,

@@ -3,12 +3,14 @@ import path from 'node:path'
 import {publish} from './files.js'
 import {formatBytes} from './format.js'
 import {
+  buildVideoEncodeArgs,
+  type Conversion,
   convertVideo,
   inspectStreams,
   isTenBit,
   runFfmpegPass,
+  type VideoEncodeSpec,
   validateVideo,
-  type Conversion,
 } from './quicktime.js'
 
 export const presets = {
@@ -37,6 +39,10 @@ const SIZE_UNITS: Record<string, number> = {
   mb: 1024 ** 2,
   g: 1024 ** 3,
   gb: 1024 ** 3,
+}
+
+export function escapeX265ParamValue(value: string): string {
+  return value.replaceAll('\\', '\\\\').replaceAll(':', '\\:')
 }
 
 export function parseByteSize(input: string): number | undefined {
@@ -114,6 +120,7 @@ export async function optimize(
         const bufsize = targetVideoBps * 2
         const nullOut = process.platform === 'win32' ? 'NUL' : '/dev/null'
         const passLog = path.join(staging, 'ffmpeg2pass')
+        const escapedPassLog = escapeX265ParamValue(`${passLog}.log`)
         const codec = hevc ? 'libx265' : 'libx264'
         const baseVideo = [
           '-map',
@@ -137,7 +144,7 @@ export async function optimize(
         const pass1Args = [
           ...baseVideo,
           ...(hevc
-            ? ['-x265-params', `pass=1:stats=${passLog}.log:log-level=error`]
+            ? ['-x265-params', `pass=1:stats=${escapedPassLog}:log-level=error`]
             : ['-pass', '1', '-passlogfile', passLog]),
           '-an',
           '-f',
@@ -146,7 +153,7 @@ export async function optimize(
         const pass2Args = [
           ...baseVideo,
           ...(hevc
-            ? ['-x265-params', `pass=2:stats=${passLog}.log:log-level=error`]
+            ? ['-x265-params', `pass=2:stats=${escapedPassLog}:log-level=error`]
             : ['-pass', '2', '-passlogfile', passLog]),
           '-map',
           '0:a:0?',
@@ -199,38 +206,41 @@ export async function optimize(
         }
       }
     } else {
-      const args = [
-        '-map',
-        '0:V:0',
-        '-map',
-        '0:a:0?',
-        '-c:v',
-        hevc ? 'libx265' : 'libx264',
-        '-crf',
-        hevc ? config.hevcCrf : config.crf,
-        '-preset',
-        'medium',
-        '-pix_fmt',
+      const spec: VideoEncodeSpec = {
+        codec: hevc ? 'hevc' : 'h264',
+        crf: hevc ? config.hevcCrf : config.crf,
+        hardwareQuality: hevc ? config.hevcQuality : config.quality,
+        preset: 'medium',
         pixFmt,
-        ...(hevc ? ['-x265-params', 'log-level=error'] : []),
-        '-vf',
-        scaleFilter,
-        ...(hevc ? ['-tag:v', 'hvc1'] : []),
-        '-c:a',
-        'aac',
-        '-b:a',
-        `${config.audio}k`,
-        ...subArgs,
-        '-map_chapters',
-        '0',
-        '-movflags',
-        '+faststart',
-      ]
-      await convertVideo(ffmpeg, source, temp, duration, args, hevc ? config.hevcQuality : config.quality, {
-        signal,
-        inputArgs,
-        onProcessing,
-      })
+        x265Params: hevc ? 'log-level=error' : undefined,
+        vf: scaleFilter,
+        tag: hevc ? 'hvc1' : undefined,
+        prefixArgs: ['-map', '0:V:0', '-map', '0:a:0?'],
+        suffixArgs: [
+          '-c:a',
+          'aac',
+          '-b:a',
+          `${config.audio}k`,
+          ...subArgs,
+          '-map_chapters',
+          '0',
+          '-movflags',
+          '+faststart',
+        ],
+      }
+      await convertVideo(
+        ffmpeg,
+        source,
+        temp,
+        duration,
+        buildVideoEncodeArgs(spec, 'software'),
+        buildVideoEncodeArgs(spec, 'hardware'),
+        {
+          signal,
+          inputArgs,
+          onProcessing,
+        },
+      )
     }
     const {size} = await fs.stat(temp)
     signal.throwIfAborted()

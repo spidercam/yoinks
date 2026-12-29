@@ -1,5 +1,5 @@
-import {useEffect, useRef} from 'react'
 import {useStdin, useStdout} from 'ink'
+import {useEffect, useRef} from 'react'
 
 // 1000h = report button presses, 1006h = SGR encoding (`ESC [ < b ; x ; y M`)
 const ENABLE = '\u001B[?1000h\u001B[?1006h'
@@ -39,5 +39,4 @@ export function useMouseClick(onClick: (x: number, y: number) => void, isActive:
  * leading ESC and hands the rest (`[<0;34;12M`) to ink-text-input as typed
  * text. Run every onChange value through this to drop the leaked reports.
  */
-export const stripMouseReports = (value: string) =>
-  value.replace(/\u001B?\[?<\d+;\d+;\d+[Mm]/g, '')
+export const stripMouseReports = (value: string) => value.replace(/\u001B?\[?<\d+;\d+;\d+[Mm]/g, '')

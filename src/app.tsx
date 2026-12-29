@@ -12,28 +12,28 @@ import {Panel} from './components/panel.js'
 import {ProgressBar} from './components/progress-bar.js'
 import {Shortcuts} from './components/shortcuts.js'
 import {TextInput} from './components/text-input.js'
-import {clickTargetAt, findFrameRow, frameRowSpan, type ClickTarget} from './lib/click-map.js'
+import {type ClickTarget, clickTargetAt, findFrameRow, frameRowSpan} from './lib/click-map.js'
 import {openFile, revealFile, writeClipboard} from './lib/clipboard.js'
 import {conversionLabel} from './lib/commands.js'
 import {formatBytes, formatDuration, formatEta, formatSpeed, shortenPath, truncate, wrapText} from './lib/format.js'
 import {addToHistory, loadHistory} from './lib/history.js'
 import {localFile} from './lib/local.js'
-import {optimize, presets, type OptimizeOptions, type Preset} from './lib/optimize.js'
+import {type OptimizeOptions, optimize, type Preset, presets} from './lib/optimize.js'
 import {directChoice, type preferences} from './lib/options.js'
 import {detectPlatform, isProbablyUrl, type Platform} from './lib/platforms.js'
 import type {Conversion} from './lib/quicktime.js'
 import {useMouseClick} from './lib/use-mouse-click.js'
 import {
   buildChoices,
+  type DownloadChoice,
+  type DownloadProgress,
   download,
   ensureYtDlp,
   findFfmpeg,
   probe,
-  type DownloadChoice,
-  type DownloadProgress,
   type VideoInfo,
 } from './lib/ytdlp.js'
-import {nextThemeMode, ThemeProvider, useTheme, type ThemeMode} from './theme.js'
+import {nextThemeMode, type ThemeMode, ThemeProvider, useTheme} from './theme.js'
 
 const presetItems = (Object.keys(presets) as Preset[]).map(value => ({value, label: presets[value].label}))
 const HEIGHT_STEPS = [0, 1080, 720, 480] as const
@@ -271,8 +271,10 @@ function AppContent({
         if (options.format === 'original') items.unshift(original)
         else {
           items.push(original)
-          if (options.format === 'audio') items.unshift(items.splice(items.length - 2, 1)[0]!)
-          else if (options.height) items.unshift(directChoice(options))
+          if (options.format === 'audio') {
+            const audioIndex = items.findIndex(c => c.kind === 'audio')
+            if (audioIndex > 0) items.unshift(items.splice(audioIndex, 1)[0]!)
+          } else if (options.height) items.unshift(directChoice(options))
         }
         setChoices(items)
         highlightRef.current = 0
@@ -525,22 +527,19 @@ function AppContent({
     if (action) clickTargets.push({match: `${key} ${label}`, action})
   }
 
-  useMouseClick(
-    (x, y) => {
-      // the logo takes you home — it's the 3 rows one gap above the tagline
-      const taglineRow = findFrameRow(TAGLINE)
-      if (taglineRow > 3 && y - 1 >= taglineRow - 4 && y - 1 <= taglineRow - 2) {
-        const span = frameRowSpan(y - 1)
-        if (span && x >= span[0] - 1 && x <= span[1] + 1) {
-          if (phase.name === 'probing' || phase.name === 'downloading') cancelRun()
-          else if (phase.name !== 'input') resetToInput()
-          return
-        }
+  useMouseClick((x, y) => {
+    // the logo takes you home — it's the 3 rows one gap above the tagline
+    const taglineRow = findFrameRow(TAGLINE)
+    if (taglineRow > 3 && y - 1 >= taglineRow - 4 && y - 1 <= taglineRow - 2) {
+      const span = frameRowSpan(y - 1)
+      if (span && x >= span[0] - 1 && x <= span[1] + 1) {
+        if (phase.name === 'probing' || phase.name === 'downloading') cancelRun()
+        else if (phase.name !== 'input') resetToInput()
+        return
       }
-      clickTargetAt(x, y, clickTargets)?.action()
-    },
-    Boolean(process.stdin.isTTY),
-  )
+    }
+    clickTargetAt(x, y, clickTargets)?.action()
+  }, Boolean(process.stdin.isTTY))
 
   return (
     <FullScreen>

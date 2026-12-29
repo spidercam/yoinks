@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {
+  buildVideoEncodeArgs,
   ensureQuickTimeCompatible,
   formatTimestamp,
   inspectStreams,
@@ -110,7 +111,15 @@ test('buildChoices prefers avc + mp4a streams and surfaces high-fps and HDR badg
     title: 'Sample',
     formats: [
       {format_id: '248', ext: 'webm', vcodec: 'vp9', acodec: 'none', height: 1080, fps: 60, dynamic_range: 'HDR10'},
-      {format_id: '137', ext: 'mp4', vcodec: 'avc1.640028', acodec: 'none', height: 1080, fps: 60, dynamic_range: 'HDR10'},
+      {
+        format_id: '137',
+        ext: 'mp4',
+        vcodec: 'avc1.640028',
+        acodec: 'none',
+        height: 1080,
+        fps: 60,
+        dynamic_range: 'HDR10',
+      },
       {format_id: '140', ext: 'm4a', vcodec: 'none', acodec: 'mp4a.40.2', abr: 128},
     ],
   })
@@ -140,6 +149,32 @@ test('parseTimestamp, formatTimestamp, isTenBit, and subtitle preservation work 
   )
   assert.ok(plan.ffmpegArgs.includes('mov_text'))
   assert.ok(plan.ffmpegArgs.includes('-map_chapters'))
+})
+
+test('buildVideoEncodeArgs constructs explicit software and hardware args without splicing', () => {
+  const hevc10 = {
+    codec: 'hevc' as const,
+    crf: '28',
+    hardwareQuality: '55',
+    pixFmt: 'yuv420p10le',
+    x265Params: 'log-level=error',
+    tag: 'hvc1',
+    prefixArgs: ['-map', '0:V:0'],
+    suffixArgs: ['-movflags', '+faststart'],
+  }
+  const sw = buildVideoEncodeArgs(hevc10, 'software')
+  const hw = buildVideoEncodeArgs(hevc10, 'hardware')
+  assert.ok(sw.includes('libx265') && sw.includes('-x265-params') && sw.includes('yuv420p10le'))
+  assert.ok(hw.includes('hevc_videotoolbox') && hw.includes('main10') && hw.includes('p010le'))
+  assert.ok(!hw.includes('-x265-params') && !hw.includes('-crf'))
+  assert.ok(hw.includes('hvc1') && hw.includes('+faststart'))
+
+  const vp9Plan = planQuickTimeConversion('/tmp/vp9.mp4', {
+    video: {codec: 'vp9', pixFmt: 'yuv420p'},
+    audio: {codec: 'aac'},
+  })
+  assert.ok(vp9Plan.hardwareArgs?.includes('h264_videotoolbox'))
+  assert.ok(vp9Plan.hardwareArgs?.includes('-vf'))
 })
 
 test('ensureQuickTimeCompatible converts a real VP9+Opus webm to H.264+AAC mp4 and removes source', async t => {

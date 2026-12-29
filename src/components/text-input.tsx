@@ -1,5 +1,5 @@
-import {useRef, useState} from 'react'
 import {Text, useInput} from 'ink'
+import {useRef, useState} from 'react'
 import {stripMouseReports} from '../lib/use-mouse-click.js'
 import {useTheme} from '../theme.js'
 
@@ -159,7 +159,9 @@ export function TextInput({
     // the screen otherwise pastes `[<0;34;12M`), control chars and newlines,
     // then replace the selection
     // eslint-disable-next-line no-control-regex
-    const clean = stripMouseReports(input).replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
+    const clean = stripMouseReports(input)
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/[\x00-\x1f\x7f]/g, '')
     if (!clean) return
     const [start, end] = selection ?? [cursor, cursor]
     const next = value.slice(0, start) + clean + value.slice(end)
@@ -179,7 +181,9 @@ export function TextInput({
     return (
       <Text>
         <Text inverse> </Text>
-        <Text color={theme.gray} dimColor={theme.dimSecondary}>{placeholder.slice(0, span - 1)}</Text>
+        <Text color={theme.gray} dimColor={theme.dimSecondary}>
+          {placeholder.slice(0, span - 1)}
+        </Text>
       </Text>
     )
   }

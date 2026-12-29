@@ -19,7 +19,7 @@
     "dev": "tsup --watch",
     "test": "pnpm run build && tsx --test src/**/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "lint": "biome lint src",
+    "lint": "biome check src",
     "start": "node dist/cli.js",
     "prepublishOnly": "pnpm run typecheck && pnpm run lint && pnpm test"
   },

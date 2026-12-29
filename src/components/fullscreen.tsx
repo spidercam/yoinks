@@ -1,5 +1,5 @@
-import type {ReactNode} from 'react'
 import {Box, useWindowSize} from 'ink'
+import type {ReactNode} from 'react'
 import {useTheme} from '../theme.js'
 
 export function FullScreen({children}: {children: ReactNode}) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {parseArgs} from './args.js'
 import {isThemeMode, nextThemeMode, themeFor} from '../theme.js'
+import {parseArgs} from './args.js'
 
 test('parses a url and a spaced theme option without confusing the value for the url', () => {
   assert.deepEqual(parseArgs(['--theme', 'light', 'https://example.com/video']), {
@@ -94,4 +94,11 @@ test('parses --output=, --start, --end, --subs, --no-keep-original, and --concur
   assert.equal(parseArgs(['--concurrency=2', url]).concurrency, 2)
   assert.ok(parseArgs(['--concurrency', '0', url]).error)
   assert.ok(parseArgs(['--concurrency', '99', url]).error)
+})
+
+test('supports -- end-of-options for filenames starting with a dash', () => {
+  const parsed = parseArgs(['--optimize', '--', '-clip.mp4'])
+  assert.equal(parsed.error, undefined)
+  assert.equal(parsed.optimize, 'balanced')
+  assert.equal(parsed.initialUrl, '-clip.mp4')
 })

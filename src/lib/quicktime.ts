@@ -1,4 +1,4 @@
-import {execFile, spawn, type ChildProcess} from 'node:child_process'
+import {type ChildProcess, execFile, spawn} from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import {createInterface} from 'node:readline'
@@ -25,6 +25,57 @@ export type QuickTimePlan = {
   action: 'none' | 'remux' | 'transcode'
   targetPath: string
   ffmpegArgs: string[]
+  hardwareArgs?: string[]
+}
+
+export type VideoEncodeSpec = {
+  codec: 'h264' | 'hevc'
+  crf: string
+  hardwareQuality: string
+  preset?: string
+  profile?: string
+  pixFmt?: string
+  vf?: string
+  tag?: string
+  x265Params?: string
+  prefixArgs?: string[]
+  suffixArgs?: string[]
+}
+
+export function buildVideoEncodeArgs(spec: VideoEncodeSpec, mode: 'software' | 'hardware'): string[] {
+  const isHevc = spec.codec === 'hevc'
+  const pixFmt = spec.pixFmt ?? 'yuv420p'
+  const videoArgs =
+    mode === 'hardware'
+      ? [
+          '-c:v',
+          isHevc ? 'hevc_videotoolbox' : 'h264_videotoolbox',
+          '-allow_sw',
+          '0',
+          '-q:v',
+          spec.hardwareQuality,
+          ...(isHevc && isTenBit(pixFmt) ? ['-profile:v', 'main10', '-pix_fmt', 'p010le'] : ['-pix_fmt', 'yuv420p']),
+        ]
+      : [
+          '-c:v',
+          isHevc ? 'libx265' : 'libx264',
+          ...(spec.profile ? ['-profile:v', spec.profile] : []),
+          '-pix_fmt',
+          pixFmt,
+          '-crf',
+          spec.crf,
+          '-preset',
+          spec.preset ?? 'medium',
+          ...(isHevc && spec.x265Params ? ['-x265-params', spec.x265Params] : []),
+        ]
+
+  return [
+    ...(spec.prefixArgs ?? []),
+    ...videoArgs,
+    ...(spec.vf ? ['-vf', spec.vf] : []),
+    ...(spec.tag ? ['-tag:v', spec.tag] : []),
+    ...(spec.suffixArgs ?? []),
+  ]
 }
 
 const QT_H264_PIX_FMTS = new Set(['yuv420p', 'yuvj420p'])
@@ -172,51 +223,54 @@ export function planQuickTimeConversion(
     return {action: 'none', targetPath, ffmpegArgs: []}
   }
 
-  const ffmpegArgs: string[] = ['-map', '0:V:0', '-map', '0:a:0?']
+  const prefixArgs: string[] = ['-map', '0:V:0', '-map', '0:a:0?']
   const keepSubs = Boolean(opts?.preserveSubs && streams.subtitle)
-  if (keepSubs) ffmpegArgs.push('-map', '0:s?')
+  if (keepSubs) prefixArgs.push('-map', '0:s?')
 
-  if (videoNeedsTranscode) {
-    ffmpegArgs.push(
-      '-c:v',
-      'libx264',
-      '-profile:v',
-      'high',
-      '-pix_fmt',
-      'yuv420p',
-      '-crf',
-      '18',
-      '-preset',
-      'medium',
-      '-vf',
-      'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-      '-tag:v',
-      'avc1',
-    )
-  } else if (isCompatibleHevc) {
-    ffmpegArgs.push('-c:v', 'copy', '-tag:v', 'hvc1')
-  } else if (video) {
-    ffmpegArgs.push('-c:v', 'copy', '-tag:v', 'avc1')
-  }
-
+  const suffixArgs: string[] = []
   if (audio) {
     if (audioNeedsTranscode) {
-      ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k')
+      suffixArgs.push('-c:a', 'aac', '-b:a', '192k')
     } else {
-      ffmpegArgs.push('-c:a', 'copy')
+      suffixArgs.push('-c:a', 'copy')
+    }
+  }
+  if (keepSubs) {
+    suffixArgs.push('-c:s', 'mov_text')
+  }
+  suffixArgs.push('-map_chapters', '0', '-movflags', '+faststart')
+
+  if (videoNeedsTranscode) {
+    const spec: VideoEncodeSpec = {
+      codec: 'h264',
+      profile: 'high',
+      pixFmt: 'yuv420p',
+      crf: '18',
+      hardwareQuality: '65',
+      preset: 'medium',
+      vf: 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+      tag: 'avc1',
+      prefixArgs,
+      suffixArgs,
+    }
+    return {
+      action: 'transcode',
+      targetPath,
+      ffmpegArgs: buildVideoEncodeArgs(spec, 'software'),
+      hardwareArgs: buildVideoEncodeArgs(spec, 'hardware'),
     }
   }
 
-  if (keepSubs) {
-    ffmpegArgs.push('-c:s', 'mov_text')
-  }
-
-  ffmpegArgs.push('-map_chapters', '0', '-movflags', '+faststart')
+  const videoCopyArgs = isCompatibleHevc
+    ? ['-c:v', 'copy', '-tag:v', 'hvc1']
+    : video
+      ? ['-c:v', 'copy', '-tag:v', 'avc1']
+      : []
 
   return {
-    action: videoNeedsTranscode || audioNeedsTranscode ? 'transcode' : 'remux',
+    action: audioNeedsTranscode ? 'transcode' : 'remux',
     targetPath,
-    ffmpegArgs,
+    ffmpegArgs: [...prefixArgs, ...videoCopyArgs, ...suffixArgs],
   }
 }
 
@@ -257,7 +311,22 @@ export async function validateVideo(cmd: string, file: string, signal?: AbortSig
   // A readable header alone doesn't guarantee that any frame can be decoded.
   await promisify(execFile)(
     cmd,
-    ['-v', 'error', '-xerror', '-abort_on', 'empty_output', '-i', file, '-map', '0:V:0', '-frames:v', '1', '-f', 'null', '-'],
+    [
+      '-v',
+      'error',
+      '-xerror',
+      '-abort_on',
+      'empty_output',
+      '-i',
+      file,
+      '-map',
+      '0:V:0',
+      '-frames:v',
+      '1',
+      '-f',
+      'null',
+      '-',
+    ],
     {signal},
   )
 }
@@ -342,8 +411,8 @@ export async function convertVideo(
   filepath: string,
   tempPath: string,
   duration: number,
-  argsForVideo: string[],
-  hardwareQuality: string,
+  softwareArgs: string[],
+  hardwareArgs?: string[],
   opts?: ConversionOptions,
 ) {
   const convert = async (args: string[]) => {
@@ -351,33 +420,15 @@ export async function convertVideo(
     await validateVideo(ffmpegCmd, tempPath, opts?.signal)
   }
 
-  const h264Index = argsForVideo.indexOf('libx264')
-  const hevcIndex = argsForVideo.indexOf('libx265')
-  const encoder = h264Index >= 0 ? h264Index : hevcIndex
-  const vfIndex = argsForVideo.indexOf('-vf')
-  if (process.platform === 'darwin' && encoder >= 0 && vfIndex > encoder) {
-    const hardware = [...argsForVideo]
-    const isHevc = argsForVideo[encoder] === 'libx265'
-    const vtEncoder = isHevc ? 'hevc_videotoolbox' : 'h264_videotoolbox'
-    const pixFmtIndex = argsForVideo.indexOf('-pix_fmt')
-    const pixFmt = pixFmtIndex >= 0 ? argsForVideo[pixFmtIndex + 1] : 'yuv420p'
-    const vtArgs = [
-      vtEncoder,
-      '-allow_sw',
-      '0',
-      '-q:v',
-      hardwareQuality,
-      ...(isHevc && isTenBit(pixFmt) ? ['-profile:v', 'main10', '-pix_fmt', 'p010le'] : ['-pix_fmt', 'yuv420p']),
-    ]
-    hardware.splice(encoder, vfIndex - encoder, ...vtArgs)
+  if (process.platform === 'darwin' && hardwareArgs) {
     try {
-      await convert(hardware)
+      await convert(hardwareArgs)
     } catch {
       opts?.signal?.throwIfAborted()
-      await convert(argsForVideo)
+      await convert(softwareArgs)
     }
   } else {
-    await convert(argsForVideo)
+    await convert(softwareArgs)
   }
 }
 
@@ -408,7 +459,7 @@ export async function ensureQuickTimeCompatible(
   const tempPath = path.join(dir, `.${stem}.yoinks-qt-${process.pid}-${Date.now()}.mp4`)
 
   try {
-    await convertVideo(ffmpegCmd, filepath, tempPath, duration, plan.ffmpegArgs, '65', opts)
+    await convertVideo(ffmpegCmd, filepath, tempPath, duration, plan.ffmpegArgs, plan.hardwareArgs, opts)
     opts?.signal?.throwIfAborted()
     if (plan.targetPath === filepath) {
       await fs.rename(tempPath, filepath)
