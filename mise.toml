@@ -1,0 +1,10 @@
+[env]
+_.path = ["{{env.HOME}}/.blood/bin"]
+
+[tasks."build:blood"]
+description = "Type-check, lint, test, and build the native Blood yoinks CLI"
+run = "cd blood && blood check && blood lint && blood test && blood build --release --lto=thin -o ../dist/yoinks-native"
+
+[tasks."test:blood"]
+description = "Run native Blood unit tests for yoinks"
+run = "cd blood && blood check && blood lint && blood test"

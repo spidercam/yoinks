@@ -1,0 +1,36 @@
+namespace yoinks_native
+
+test "detect_platform recognizes major video hosts and subdomains" {
+    assert detect_platform("https://youtu.be/dQw4w9WgXcQ").key == "youtube"
+    assert detect_platform("https://music.youtube.com/watch?v=123").key == "youtube"
+    assert detect_platform("https://x.com/user/status/123").key == "x"
+    assert detect_platform("https://www.instagram.com/reel/abc/").key == "instagram"
+    assert detect_platform("https://www.threads.net/@user/post/1").key == "threads"
+    assert detect_platform("https://example.org/video.mp4").key == "generic"
+    assert detect_platform("not-a-url").key == "unknown"
+}
+
+test "parse_args handles formats, heights, trim, subs, and URLs" {
+    let opts = parse_args(["--720p", "--audio", "--subs=en,es", "--start", "0:15", "--end=1:30", "--output", "/tmp/vids", "https://youtu.be/abc"])
+    assert opts.error.is_empty()
+    assert opts.format == .Audio
+    assert opts.height == 720
+    assert opts.subs == "en,es"
+    assert opts.start == "0:15"
+    assert opts.end == "1:30"
+    assert opts.output == "/tmp/vids"
+    assert opts.urls.len() == 1
+    assert is_probably_url(opts.urls[0])
+}
+
+test "build_ytdlp_args constructs expected flags for MP4 height cap" {
+    let opts = parse_args(["--1080p", "--cookies", "safari", "https://youtu.be/abc"])
+    let args = build_ytdlp_args(opts, "https://youtu.be/abc", "/tmp/out")
+    assert args.contains("--no-playlist")
+    assert args.contains("--merge-output-format")
+    assert args.contains("mp4")
+    assert args.contains("--cookies-from-browser")
+    assert args.contains("safari")
+    assert args.contains("-P")
+    assert args.contains("/tmp/out")
+}

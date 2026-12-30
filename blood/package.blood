@@ -1,0 +1,7 @@
+Package {
+    name: "yoinks_native"
+    version: "0.1.0"
+    toolchain: "0.0.25"
+    entry: "yoinks_native.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+}

@@ -1,0 +1,344 @@
+namespace yoinks_native
+
+@derive(Copy, std.Eq)
+pub enum Format {
+    Mp4
+    Original
+    Audio
+}
+
+pub struct Platform {
+    pub key: str
+    pub label: str
+}
+
+pub struct Options {
+    pub help: bool = false
+    pub version: bool = false
+    pub doctor: bool = false
+    pub format: Format = .Mp4
+    pub height: u64 = 0
+    pub output: str = ""
+    pub cookies: str = ""
+    pub playlist: bool = false
+    pub subs: str = ""
+    pub start: str = ""
+    pub end: str = ""
+    pub urls: Vec<str> = []
+    pub error: str = ""
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn is_probably_url(input: str) -> bool {
+    let s = input.trim()
+    s.starts_with("http://") || s.starts_with("https://")
+}
+
+priv fn extract_host(url: str) -> str {
+    let s = url.trim()
+    let start = if s.starts_with("https://") {
+        8u64
+    } else if s.starts_with("http://") {
+        7u64
+    } else {
+        return ""
+    }
+    let end = start
+    while end < s.len() {
+        let b = s.byte(end)
+        if b == '/' || b == '?' || b == '#' || b == ':' {
+            break
+        }
+        end += 1
+    }
+    ascii_lower(s[start..end].clone())
+}
+
+priv fn host_matches(host: str, domain: str) -> bool {
+    host == domain || host.ends_with(".${domain}")
+}
+
+pub fn detect_platform(url: str) -> Platform {
+    let host = extract_host(url)
+    if host.is_empty() {
+        return Platform { key: "unknown", label: "Unknown site" }
+    }
+    if host_matches(host, "youtube.com") || host_matches(host, "youtu.be") {
+        return Platform { key: "youtube", label: "YouTube" }
+    }
+    if host_matches(host, "x.com") || host_matches(host, "twitter.com") {
+        return Platform { key: "x", label: "X / Twitter" }
+    }
+    if host_matches(host, "instagram.com") {
+        return Platform { key: "instagram", label: "Instagram" }
+    }
+    if host_matches(host, "threads.net") || host_matches(host, "threads.com") {
+        return Platform { key: "threads", label: "Threads" }
+    }
+    if host_matches(host, "tiktok.com") {
+        return Platform { key: "tiktok", label: "TikTok" }
+    }
+    if host_matches(host, "vimeo.com") {
+        return Platform { key: "vimeo", label: "Vimeo" }
+    }
+    if host_matches(host, "twitch.tv") {
+        return Platform { key: "twitch", label: "Twitch" }
+    }
+    if host_matches(host, "reddit.com") {
+        return Platform { key: "reddit", label: "Reddit" }
+    }
+    if host_matches(host, "facebook.com") || host_matches(host, "fb.watch") {
+        return Platform { key: "facebook", label: "Facebook" }
+    }
+    Platform { key: "generic", label: host }
+}
+
+pub fn parse_height_flag(arg: str) -> Option<u64> {
+    if !arg.starts_with("--") || !arg.ends_with("p") || arg.len() < 4 {
+        return .None
+    }
+    let digits = arg[2..arg.len() - 1].clone()
+    let parsed = (try std.num.parse_u64(digits)).ok()
+    match parsed {
+        .Some(h) => if h >= 144 && h <= 8640 { .Some(h) } else { .None }
+        .None => .None
+    }
+}
+
+pub fn parse_args(args: Vec<str>) -> Options {
+    let opts = Options {}
+    let i = 0u64
+    let end_of_opts = false
+    while i < args.len() {
+        let arg = args[i]
+        if !end_of_opts && arg == "--" {
+            end_of_opts = true
+            i += 1
+            continue
+        }
+        if end_of_opts || !arg.starts_with("-") {
+            opts.urls.push(arg.clone())
+            i += 1
+            continue
+        }
+        if arg == "-h" || arg == "--help" {
+            opts.help = true
+        } else if arg == "-v" || arg == "--version" {
+            opts.version = true
+        } else if arg == "--doctor" {
+            opts.doctor = true
+        } else if arg == "--mp4" {
+            opts.format = .Mp4
+        } else if arg == "--original" {
+            opts.format = .Original
+        } else if arg == "--audio" {
+            opts.format = .Audio
+        } else if arg == "--best" {
+            opts.height = 0
+        } else if arg == "--playlist" {
+            opts.playlist = true
+        } else if arg == "--subs" {
+            opts.subs = "en"
+        } else if arg.starts_with("--subs=") {
+            opts.subs = arg[7..arg.len()].clone()
+        } else if arg == "--output" {
+            if i + 1 >= args.len() {
+                opts.error = "--output needs a directory"
+                return opts
+            }
+            i += 1
+            opts.output = args[i].clone()
+        } else if arg.starts_with("--output=") {
+            opts.output = arg[9..arg.len()].clone()
+        } else if arg == "--cookies" {
+            if i + 1 >= args.len() {
+                opts.error = "--cookies needs a browser name"
+                return opts
+            }
+            i += 1
+            opts.cookies = args[i].clone()
+        } else if arg.starts_with("--cookies=") {
+            opts.cookies = arg[10..arg.len()].clone()
+        } else if arg == "--start" {
+            if i + 1 >= args.len() {
+                opts.error = "--start needs a timestamp"
+                return opts
+            }
+            i += 1
+            opts.start = args[i].clone()
+        } else if arg.starts_with("--start=") {
+            opts.start = arg[8..arg.len()].clone()
+        } else if arg == "--end" {
+            if i + 1 >= args.len() {
+                opts.error = "--end needs a timestamp"
+                return opts
+            }
+            i += 1
+            opts.end = args[i].clone()
+        } else if arg.starts_with("--end=") {
+            opts.end = arg[6..arg.len()].clone()
+        } else if parse_height_flag(arg) is .Some(h) {
+            opts.height = h
+        } else {
+            opts.error = "unknown option: ${arg}"
+            return opts
+        }
+        i += 1
+    }
+    opts
+}
+
+pub fn build_ytdlp_args(opts: Options, url: str, out_dir: str) -> Vec<str> {
+    let args: Vec<str> = ["--newline"]
+    if !opts.playlist {
+        args.push("--no-playlist")
+    }
+    match opts.format {
+        .Audio => {
+            args.push("-x")
+            args.push("--audio-format")
+            args.push("mp3")
+        }
+        .Mp4 => {
+            if opts.height > 0 {
+                args.push("-f")
+                args.push("bestvideo[height<=${opts.height}][ext=mp4]+bestaudio[ext=m4a]/best[height<=${opts.height}][ext=mp4]/best[height<=${opts.height}]")
+            } else {
+                args.push("-f")
+                args.push("bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best")
+            }
+            args.push("--merge-output-format")
+            args.push("mp4")
+        }
+        .Original => {
+            if opts.height > 0 {
+                args.push("-f")
+                args.push("bestvideo[height<=${opts.height}]+bestaudio/best[height<=${opts.height}]")
+            } else {
+                args.push("-f")
+                args.push("bestvideo+bestaudio/best")
+            }
+        }
+    }
+    if !opts.cookies.is_empty() && opts.cookies != "none" {
+        args.push("--cookies-from-browser")
+        args.push(opts.cookies.clone())
+    }
+    if !opts.subs.is_empty() {
+        args.push("--write-subs")
+        args.push("--embed-subs")
+        args.push("--sub-langs")
+        args.push(opts.subs.clone())
+    }
+    if !opts.start.is_empty() || !opts.end.is_empty() {
+        let s = if opts.start.is_empty() { "0" } else { opts.start.clone() }
+        let e = if opts.end.is_empty() { "inf" } else { opts.end.clone() }
+        args.push("--download-sections")
+        args.push("*${s}-${e}")
+    }
+    if !out_dir.is_empty() {
+        args.push("-P")
+        args.push(out_dir.clone())
+    }
+    args.push(url.clone())
+    args
+}
+
+priv fn check_tool(name: str, version_arg: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: name.clone()
+        args: [version_arg.clone()]
+        cwd: ""
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 5000000000
+    }
+    let out: Option<std.sys.Output> = (try std.sys.Process.run(cmd)).ok()
+    match out {
+        .Some(o) => {
+            for line in o.stdout.lines() {
+                let t = line.trim()
+                if !t.is_empty() {
+                    return "ok (${t})"
+                }
+            }
+            "ok"
+        }
+        .None => "missing"
+    }
+}
+
+priv fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("yoinks (Blood native) — yoink any video. paste. yoink. done.\n\nUsage:\n  yoinks [options] <url> [url...]\n\nOptions:\n  -h, --help         show this help\n  -v, --version      show version\n  --doctor           check yt-dlp, ffmpeg, ffprobe\n  --mp4              QuickTime-compatible MP4 (default)\n  --original         keep source codecs\n  --audio            MP3 audio only\n  --best             best available resolution\n  --1080p / --720p   cap video height\n  --output DIR       destination directory (default ~/Downloads)\n  --cookies NAME     browser cookies (safari, chrome, firefox, none)\n  --playlist         download full playlist\n  --start / --end    trim section timestamps\n  --subs[=LANGS]     embed subtitles\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let raw = std.os.args()
+    let opts = parse_args(raw)
+    if !opts.error.is_empty() {
+        std.sys.Stdio.write_err_bytes("yoinks: ${opts.error}\n")?
+        return 1
+    }
+    if opts.help || (opts.urls.is_empty() && !opts.version && !opts.doctor) {
+        print_help()?
+        return 0
+    }
+    if opts.version {
+        std.sys.Stdio.write_out("yoinks-native 0.1.0 (Blood)\n")?
+        return 0
+    }
+    if opts.doctor {
+        let ytdlp = check_tool("yt-dlp", "--version")
+        let ffmpeg = check_tool("ffmpeg", "-version")
+        let ffprobe = check_tool("ffprobe", "-version")
+        std.sys.Stdio.write_out("yoinks doctor (Blood native)\n  yt-dlp:  ${ytdlp}\n  ffmpeg:  ${ffmpeg}\n  ffprobe: ${ffprobe}\n")?
+        return 0
+    }
+
+    let home = std.sys.Env.var("HOME") ?? "."
+    let out_dir = if opts.output.is_empty() { "${home}/Downloads" } else { opts.output.clone() }
+    std.sys.Fs.make_dir_all(out_dir)?
+
+    for url in opts.urls {
+        if !is_probably_url(url) {
+            std.sys.Stdio.write_err_bytes("yoinks: not a valid http(s) URL: ${url}\n")?
+            return 1
+        }
+        let plat = detect_platform(url)
+        std.sys.Stdio.write_out("[yoinks] ${plat.label} -> ${out_dir}\n")?
+        let ytdlp_args = build_ytdlp_args(opts, url, out_dir)
+        let cmd = std.sys.Command {
+            program: "yt-dlp"
+            args: move ytdlp_args
+            cwd: ""
+            stdout: std.sys.Stream.Inherit
+            stderr: std.sys.Stream.Inherit
+            timeout_ns: 0
+        }
+        let ok: bool = try {
+            let _ = std.sys.Process.run(cmd)?
+            true
+        } catch {
+            std.sys.Nonzero { .. } => false
+            _ => ?
+        }
+        if !ok {
+            return 1
+        }
+    }
+    0
+}
