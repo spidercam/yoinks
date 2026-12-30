@@ -293,7 +293,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         std.sys.Stdio.write_err_bytes("yoinks: ${opts.error}\n")?
         return 1
     }
-    if opts.help || (opts.urls.is_empty() && !opts.version && !opts.doctor) {
+    if opts.help {
         print_help()?
         return 0
     }
@@ -311,6 +311,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
 
     let home = std.sys.Env.var("HOME") ?? "."
     let out_dir = if opts.output.is_empty() { "${home}/Downloads" } else { opts.output.clone() }
+
+    // No URL passed -> launch interactive Blood pkg/tui screen!
+    if opts.urls.is_empty() {
+        let picked = provide { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+            yoinks_native.tui_app.run_interactive(opts, out_dir)
+        }
+        match move picked {
+            .Some(chosen) => {
+                opts = move chosen
+                if !opts.output.is_empty() {
+                    out_dir = opts.output.clone()
+                }
+            }
+            .None => return 0
+        }
+    }
+
     std.sys.Fs.make_dir_all(out_dir)?
 
     for url in opts.urls {

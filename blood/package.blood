@@ -3,5 +3,10 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.25"
     entry: "yoinks_native.main"
-    caps: [.Env, .Fs, .Process, .Stdio]
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio, .Tty]
+    ffi: .Some { value: Ffi {} }
+    deps: [
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+    ]
 }

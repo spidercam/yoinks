@@ -1,0 +1,259 @@
+namespace yoinks_native.tui_app
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Msg {
+    SetMp4
+    SetOriginal
+    SetAudio
+    CycleFormat
+    SetBest
+    Set1080
+    Set720
+    Set480
+    CycleHeight
+    TogglePlaylist
+    Submit
+    Quit
+}
+
+pub struct TuiState {
+    pub url_input: tui.TextInputState
+    pub format: yoinks_native.Format = .Mp4
+    pub height: u64 = 0
+    pub playlist: bool = false
+    pub output_dir: str = ""
+    pub cookies: str = ""
+    pub warning: str = ""
+    pub submitted: bool = false
+}
+
+pub fn new_state(opts: yoinks_native.Options, out_dir: str) -> TuiState {
+    let input = tui.TextInputState.single_line()
+    if !opts.urls.is_empty() {
+        input.set_text(opts.urls[0].clone())
+    }
+    TuiState {
+        url_input: move input
+        format: opts.format
+        height: opts.height
+        playlist: opts.playlist
+        output_dir: out_dir.clone()
+        cookies: opts.cookies.clone()
+        warning: ""
+        submitted: false
+    }
+}
+
+priv fn format_label(f: yoinks_native.Format) -> str {
+    match f {
+        .Mp4 => "MP4 (QuickTime)"
+        .Original => "Original codecs"
+        .Audio => "Audio (MP3)"
+    }
+}
+
+priv fn height_label(h: u64) -> str {
+    if h == 0 {
+        "Best"
+    } else {
+        "${h}p"
+    }
+}
+
+pub fn draw(mut s: TuiState, mut v: tui.View<Msg>) {
+    let url = s.url_input.text()
+    let plat_text = if url.trim().is_empty() {
+        "Paste a video URL (YouTube, X, Instagram, Threads, TikTok, 1800+ sites)"
+    } else if yoinks_native.is_probably_url(url) {
+        let p = yoinks_native.detect_platform(url)
+        "Detected: ${p.label}"
+    } else {
+        "Enter a valid http:// or https:// URL"
+    }
+
+    v.col(tui.Box {
+        width: .Fill
+        height: .Fill
+        padding: tui.Insets.xy(2, 1)
+        gap: 1
+    }) { mut v =>
+        // Brand header
+        v.col(tui.Box { gap: 0 }) { mut v =>
+            v.text("  yoinks  ", tui.TextOptions { bold: true, reverse: true })
+            v.text("yoink any video. paste. yoink. done.  (Blood native)", tui.TextOptions { dim: true })
+        }
+
+        // Main card
+        v.col(tui.Box {
+            border: .Rounded
+            padding: tui.Insets.xy(2, 1)
+            gap: 1
+            max_width: 78
+        }) { mut v =>
+            v.text("Video URL", tui.TextOptions { bold: true })
+            tui.text_input(mut v, "url-input", mut s.url_input, "https://youtu.be/...")
+            v.text_untrusted(plat_text, tui.TextOptions { dim: true })
+
+            // Format row
+            v.row(tui.Box { gap: 1, align: .Center }) { mut v =>
+                v.text("Format: ", tui.TextOptions { bold: true })
+                v.button("fmt-mp4", if s.format == .Mp4 { "[● MP4]" } else { "[  MP4]" }, Msg.SetMp4)
+                v.button("fmt-orig", if s.format == .Original { "[● Original]" } else { "[  Original]" }, Msg.SetOriginal)
+                v.button("fmt-audio", if s.format == .Audio { "[● Audio MP3]" } else { "[  Audio MP3]" }, Msg.SetAudio)
+            }
+
+            // Quality row
+            v.row(tui.Box { gap: 1, align: .Center }) { mut v =>
+                v.text("Quality:", tui.TextOptions { bold: true })
+                v.button("q-best", if s.height == 0 { "[● Best]" } else { "[  Best]" }, Msg.SetBest)
+                v.button("q-1080", if s.height == 1080 { "[● 1080p]" } else { "[  1080p]" }, Msg.Set1080)
+                v.button("q-720", if s.height == 720 { "[● 720p]" } else { "[  720p]" }, Msg.Set720)
+                v.button("q-480", if s.height == 480 { "[● 480p]" } else { "[  480p]" }, Msg.Set480)
+            }
+
+            // Summary & destination
+            let pl_text = if s.playlist { "Playlist: ON" } else { "Playlist: OFF" }
+            let summary = "Mode: ${format_label(s.format)} · ${height_label(s.height)} · ${pl_text}"
+            v.text(summary, tui.TextOptions { dim: true })
+            v.text_untrusted("Save to: ${s.output_dir}", tui.TextOptions { dim: true })
+
+            if !s.warning.is_empty() {
+                v.text_untrusted("! ${s.warning}", tui.TextOptions { bold: true })
+            }
+
+            // Action buttons
+            v.row(tui.Box { gap: 2 }) { mut v =>
+                v.button("btn-yoink", " ▶ Yoink! ", Msg.Submit)
+                v.button("btn-playlist", if s.playlist { "Playlist: On" } else { "Playlist: Off" }, Msg.TogglePlaylist)
+                v.button("btn-quit", " Quit ", Msg.Quit)
+            }
+        }
+
+        // Key hints
+        v.text("↵ yoink · tab focus · f format · r quality · p playlist · esc quit", tui.TextOptions { dim: true })
+    }
+}
+
+pub fn update(mut s: TuiState, move msg: Msg) -> tui.Action {
+    match move msg {
+        .SetMp4 => {
+            s.format = .Mp4
+            .Redraw
+        }
+        .SetOriginal => {
+            s.format = .Original
+            .Redraw
+        }
+        .SetAudio => {
+            s.format = .Audio
+            .Redraw
+        }
+        .CycleFormat => {
+            s.format = match s.format {
+                .Mp4 => .Original
+                .Original => .Audio
+                .Audio => .Mp4
+            }
+            .Redraw
+        }
+        .SetBest => {
+            s.height = 0
+            .Redraw
+        }
+        .Set1080 => {
+            s.height = 1080
+            .Redraw
+        }
+        .Set720 => {
+            s.height = 720
+            .Redraw
+        }
+        .Set480 => {
+            s.height = 480
+            .Redraw
+        }
+        .CycleHeight => {
+            s.height = if s.height == 0 {
+                1080
+            } else if s.height == 1080 {
+                720
+            } else if s.height == 720 {
+                480
+            } else {
+                0
+            }
+            .Redraw
+        }
+        .TogglePlaylist => {
+            s.playlist = !s.playlist
+            .Redraw
+        }
+        .Submit => {
+            let url = s.url_input.text().trim().clone()
+            if !yoinks_native.is_probably_url(url) {
+                s.warning = "Paste a valid http:// or https:// video URL first."
+                .Redraw
+            } else {
+                s.warning = ""
+                s.submitted = true
+                .Quit
+            }
+        }
+        .Quit => .Quit
+    }
+}
+
+pub fn on_event(mut s: TuiState, ev: terminal.Event, _raw: [u8]) -> tui.Action {
+    match ev {
+        .Key { code, mods, .. } => {
+            // Enter submits the current URL.
+            if code == 13u32 && mods == 0u8 {
+                return update(mut s, Msg.Submit)
+            }
+            // Escape quits cleanly.
+            if code == 27u32 && mods == 0u8 {
+                return .Quit
+            }
+            // Ctrl+F / Ctrl+R / Ctrl+P cycle options even while typing in URL input.
+            if mods == terminal.MOD_CTRL {
+                if code == 102u32 {
+                    return update(mut s, Msg.CycleFormat)
+                } else if code == 114u32 {
+                    return update(mut s, Msg.CycleHeight)
+                } else if code == 112u32 {
+                    return update(mut s, Msg.TogglePlaylist)
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn run_interactive(opts: yoinks_native.Options, out_dir: str) -> Option<yoinks_native.Options> needs { std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+    let state = new_state(opts, out_dir)
+    let cfg = tui.RunConfig {
+        alt_screen: true
+        mouse: true
+        title: "yoinks"
+    }
+    let caps = terminal.caps_from_env()
+    let rt = tui.Runtime.new<Msg>(80u16, 24u16, ui.tokens.Theme.Dark, caps, cfg)
+    let wch = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wch)
+    let rx_ch = std.sync.Channel.new<Msg>(16)
+    defer std.sync.Channel.release(move rx_ch)
+    let _ = tui.run(mut rt, mut state, cfg, wch, rx_ch, draw, update, on_event)
+    if !state.submitted {
+        return .None
+    }
+    let next = yoinks_native.Options {
+        format: state.format
+        height: state.height
+        output: state.output_dir.clone()
+        cookies: state.cookies.clone()
+        playlist: state.playlist
+        urls: [state.url_input.text().trim().clone()]
+    }
+    .Some(move next)
+}
