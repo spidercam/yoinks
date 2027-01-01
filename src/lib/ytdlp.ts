@@ -52,6 +52,14 @@ function commandWorks(cmd: string, args: string[]): Promise<boolean> {
   })
 }
 
+const GITHUB_RELEASE_DOWNLOAD_RE = /^(https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/download\/[^/]+\/)/
+
+export function resolveReleaseAssetUrl(sumsResponseUrl: string | undefined, asset: string): string {
+  const match = sumsResponseUrl ? GITHUB_RELEASE_DOWNLOAD_RE.exec(sumsResponseUrl) : null
+  if (match) return `${match[1]}${asset}`
+  return `${RELEASE_BASE}/${asset}`
+}
+
 export async function downloadYtDlpBinary(dest: string, signal?: AbortSignal): Promise<string> {
   await fs.mkdir(path.dirname(dest), {recursive: true})
   const asset = ytDlpAssetName()
@@ -64,7 +72,7 @@ export async function downloadYtDlpBinary(dest: string, signal?: AbortSignal): P
   if (!expectedHash) {
     throw new Error(`Could not find SHA-256 checksum for ${asset}.`)
   }
-  const binaryUrl = new URL(asset, sumsResponse.url || sumsUrl).href
+  const binaryUrl = resolveReleaseAssetUrl(sumsResponse.url, asset)
   const binaryResponse = await fetch(binaryUrl, {signal})
   if (!binaryResponse.ok || !binaryResponse.body) {
     throw new Error(`Could not download yt-dlp (${binaryResponse.status}). Check your connection and try again.`)

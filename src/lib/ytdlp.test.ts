@@ -11,6 +11,7 @@ import {
   downloadYtDlpBinary,
   parseSha256Sums,
   probe,
+  resolveReleaseAssetUrl,
   verifyFileSha256,
 } from './ytdlp.js'
 
@@ -107,6 +108,21 @@ test('parseSha256Sums and verifyFileSha256 validate release checksums', async t 
   assert.equal(parseSha256Sums(sums, 'missing'), undefined)
   await verifyFileSha256(file, expected)
   await assert.rejects(verifyFileSha256(file, 'f'.repeat(64)), /Checksum mismatch/)
+
+  assert.equal(
+    resolveReleaseAssetUrl(
+      'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.01/SHA2-256SUMS',
+      'yt-dlp_macos',
+    ),
+    'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.01/yt-dlp_macos',
+  )
+  assert.equal(
+    resolveReleaseAssetUrl(
+      'https://release-assets.githubusercontent.com/github-production-release-asset/123/456?sig=abc',
+      'yt-dlp_macos',
+    ),
+    'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos',
+  )
 })
 
 test('download parses YOINK_FILE sentinel, flushes unterminated stdout, and resets part per playlist item', async t => {
