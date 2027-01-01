@@ -1,0 +1,13 @@
+# AGENTS.md
+
+`yoinks` is a terminal video downloader and optimizer CLI built with TypeScript, Ink, yt-dlp, and FFmpeg (with an experimental Blood native CLI under `blood/`).
+
+## Verification
+
+Run the full local check before committing or pushing:
+
+```bash
+mise run verify
+```
+
+This executes `pnpm typecheck`, `pnpm lint`, `pnpm run build`, and the Node test suite (`tsx --test src/**/*.test.ts`).
