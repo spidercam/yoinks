@@ -372,17 +372,29 @@ export async function downloadAll(
       // Best effort during synchronous process shutdown.
     }
   }
+  const published: string[] = []
   if (metadata) process.once('exit', cleanup)
   try {
     signal?.throwIfAborted()
     if (metadata && opts.infoJson) await fs.writeFile(metadata, opts.infoJson, {mode: 0o600, flag: 'wx'})
     const results = await runDownload({...opts, outDir: staging}, handlers, signal, metadata)
     signal?.throwIfAborted()
-    const published: string[] = []
     for (const result of results) {
+      signal?.throwIfAborted()
       published.push(await publish(result, path.join(path.resolve(opts.outDir), path.basename(result))))
     }
     return published
+  } catch (error) {
+    const failures: unknown[] = []
+    for (const file of published) {
+      try {
+        await fs.rm(file, {force: true})
+      } catch (failure) {
+        failures.push(failure)
+      }
+    }
+    if (failures.length) throw new AggregateError([error, ...failures], 'Download failed and rollback was incomplete')
+    throw error
   } finally {
     try {
       await fs.rm(staging, {recursive: true, force: true})

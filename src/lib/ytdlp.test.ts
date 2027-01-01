@@ -173,6 +173,50 @@ test('download parses YOINK_FILE sentinel, flushes unterminated stdout, and rese
   )
 })
 
+test('second playlist publication failure rolls back only new files', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-rollback-'))
+  t.after(() => fs.rm(dir, {recursive: true, force: true}))
+  const outDir = path.join(dir, 'downloads')
+  await fs.mkdir(outDir)
+  const existing = path.join(outDir, '01.mp3')
+  await fs.writeFile(existing, 'original')
+  const ytdlp = path.join(dir, 'fake')
+  await fs.writeFile(
+    ytdlp,
+    `#!/bin/sh
+while [ "$1" != "-o" ]; do shift; done
+out=$(dirname "$2")
+for file in 01.mp3 02.mp3; do
+  echo new > "$out/$file"
+  echo "YOINK_FILE:$out/$file"
+done`,
+    {mode: 0o700},
+  )
+  const link = fs.link
+  t.mock.method(fs, 'link', async (source: string, dest: string) => {
+    if (dest === path.join(outDir, '02.mp3')) {
+      assert.equal(await fs.readFile(path.join(outDir, '01 (2).mp3'), 'utf8'), 'new\n')
+      throw new Error('second publication failed')
+    }
+    return link(source, dest)
+  })
+  await assert.rejects(
+    downloadAll(
+      {
+        ytdlp,
+        url: 'https://example.com/playlist',
+        outDir,
+        playlist: true,
+        choice: {kind: 'audio', label: 'audio', args: []},
+      },
+      {onProcessing() {}, onProgress() {}},
+    ),
+    /second publication failed/,
+  )
+  assert.deepEqual(await fs.readdir(outDir), ['01.mp3'])
+  assert.equal(await fs.readFile(existing, 'utf8'), 'original')
+})
+
 test('downloadYtDlpBinary fetches SHA2-256SUMS first and downloads binary from the resolved release URL', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-dl-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))

@@ -26,6 +26,11 @@ yoinks --doctor
 yoinks --update
 ```
 
+To pin the source, set `YOINKS_REF` to a commit SHA or a tag such as
+`refs/tags/v1.2.3`. Set `YOINKS_SHA256` to the trusted SHA256 hex digest of
+the compressed source archive to verify it before extraction. Both settings
+apply to `sh install.sh` and `yoinks --update`.
+
 The npm registry package is the upstream project. This fork identifies
 itself as `spidercam/yoinks`. The doctor command checks the active tools
 and fetches yt-dlp on first use if missing. `yoinks --update` updates both

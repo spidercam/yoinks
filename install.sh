@@ -4,7 +4,25 @@ work=$(mktemp -d)
 pack=$(mktemp -d)
 trap 'rm -rf "$work" "$pack"' EXIT
 cd "$work"
-curl -fsSL https://codeload.github.com/spidercam/yoinks/tar.gz/refs/heads/master -o source.tar.gz
+ref=${YOINKS_REF:-refs/heads/master}
+case "$ref" in
+  *[!a-zA-Z0-9._/+-]*|/*|*..*) echo "yoinks: invalid YOINKS_REF" >&2; exit 1 ;;
+esac
+curl -fsSL "https://codeload.github.com/spidercam/yoinks/tar.gz/$ref" -o source.tar.gz
+if [ "${YOINKS_SHA256+x}" = x ]; then
+  node --input-type=commonjs -e '
+    const expected = process.env.YOINKS_SHA256
+    const hash = require("node:crypto").createHash("sha256")
+    const source = require("node:fs").createReadStream("source.tar.gz")
+    source.on("data", chunk => hash.update(chunk))
+    source.on("end", () => {
+      if (hash.digest("hex") !== expected.toLowerCase()) {
+        console.error("yoinks: source archive SHA256 mismatch")
+        process.exitCode = 1
+      }
+    })
+  '
+fi
 tar -xzf source.tar.gz --strip-components=1
 pnpm install --frozen-lockfile
 pnpm run build
