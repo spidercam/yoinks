@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`yoinks` is a terminal video downloader and optimizer CLI built with TypeScript, OpenTUI, yt-dlp, and FFmpeg (with an experimental Blood native CLI under `blood/`).
+`snag` is a terminal video downloader and optimizer CLI built with TypeScript, OpenTUI, yt-dlp, and FFmpeg (with an experimental Blood native CLI under `blood/`). Originally forked from Pablo Stanley's `yoinks`.
 
 ## Verification
 

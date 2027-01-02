@@ -31,9 +31,9 @@ import {
 } from './lib/ytdlp.js'
 import {nextThemeMode, type Theme, type ThemeMode, themeFor} from './theme.js'
 
-const YOINK_BUTTON = 'yoink'
-const DONE_LABEL = '↵ yoink another'
-const TAGLINE = 'yoink any video. paste. yoink. done.'
+const SNAG_BUTTON = 'snag'
+const DONE_LABEL = '↵ snag another'
+const TAGLINE = 'snag any video. paste. snag. done.'
 const PLATFORMS_LINE = 'youtube · x · instagram · threads · tiktok · +1800 more'
 
 const presetItems = (Object.keys(presets) as Preset[]).map(value => ({value, label: presets[value].label}))
@@ -91,7 +91,7 @@ type Phase =
 
 const HINTS: Record<Phase['name'], Array<[string, string]>> = {
   input: [
-    ['↵', 'yoink'],
+    ['↵', 'snag'],
     ['^c', 'quit'],
   ],
   probing: [
@@ -109,7 +109,7 @@ const HINTS: Record<Phase['name'], Array<[string, string]>> = {
   ],
   picking: [
     ['↑↓', 'choose'],
-    ['↵', 'yoink'],
+    ['↵', 'snag'],
     ['esc', 'back'],
     ['^c', 'quit'],
   ],
@@ -232,7 +232,7 @@ export function runApp(renderer: CliRenderer, props: AppProps): Promise<Outcome>
 
     // Root centered container
     const rootBox = new BoxRenderable(renderer, {
-      id: 'yoinks-root',
+      id: 'snag-root',
       width: '100%',
       height: '100%',
       flexDirection: 'column',
@@ -242,7 +242,7 @@ export function runApp(renderer: CliRenderer, props: AppProps): Promise<Outcome>
     })
 
     const centerBox = new BoxRenderable(renderer, {
-      id: 'yoinks-center',
+      id: 'snag-center',
       flexDirection: 'column',
       alignItems: 'center',
       flexShrink: 0,
@@ -258,10 +258,10 @@ export function runApp(renderer: CliRenderer, props: AppProps): Promise<Outcome>
       },
     })
 
-    const taglineNode = new TextRenderable(renderer, {id: 'yoinks-tagline', height: 1})
-    const platformsNode = new TextRenderable(renderer, {id: 'yoinks-platforms', height: 1})
+    const taglineNode = new TextRenderable(renderer, {id: 'snag-tagline', height: 1})
+    const platformsNode = new TextRenderable(renderer, {id: 'snag-platforms', height: 1})
     const phaseBox = new BoxRenderable(renderer, {
-      id: 'yoinks-phase',
+      id: 'snag-phase',
       flexDirection: 'column',
       alignItems: 'center',
       flexShrink: 0,
@@ -307,7 +307,7 @@ export function runApp(renderer: CliRenderer, props: AppProps): Promise<Outcome>
       const accepted = Boolean(clipboardUrl) && urlInput === clipboardUrl
       if (warning) return `✗ ${warning}`
       if (offered) return 'link in your clipboard — ⇥ to paste it'
-      if (accepted) return 'from your clipboard — ↵ to yoink it'
+      if (accepted) return 'from your clipboard — ↵ to snag it'
       return ''
     }
 
@@ -710,7 +710,7 @@ export function runApp(renderer: CliRenderer, props: AppProps): Promise<Outcome>
             id: 'input-frame',
             title: 'Paste a link or drop a video',
             width: boxWidth,
-            button: YOINK_BUTTON,
+            button: SNAG_BUTTON,
             theme,
             child: inputView.node,
             onButtonClick: () => handleUrlSubmit(urlInput),
@@ -735,7 +735,7 @@ export function runApp(renderer: CliRenderer, props: AppProps): Promise<Outcome>
             id: 'probing-frame',
             title: platform ? platform.label : 'Paste a link',
             width: boxWidth,
-            button: YOINK_BUTTON,
+            button: SNAG_BUTTON,
             buttonDim: true,
             theme,
             child: urlText,
@@ -952,7 +952,7 @@ export function runApp(renderer: CliRenderer, props: AppProps): Promise<Outcome>
             id: 'done-title',
             height: 1,
             content: styled(
-              chunk('✓ yoinked! ', {fg: paletteFor(theme).primary, bold: true}),
+              chunk('✓ snagged! ', {fg: paletteFor(theme).primary, bold: true}),
               chunk('find your file in:', {fg: paletteFor(theme).primary}),
             ),
           }),

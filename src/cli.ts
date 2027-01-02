@@ -14,17 +14,17 @@ import {updateYtDlp} from './lib/ytdlp.js'
 const VERSION: string = createRequire(import.meta.url)('../package.json').version
 
 const HELP = `
-  yoinks — yoink any video. paste. yoink. done.
+  snag — snag any video. paste. snag. done.
 
   Usage
-    $ yoinks [url or file]
-    $ yoinks --optimize "My video.mov" --720p
-    $ yoinks --optimize --preset maximum https://example.com/video.mp4
+    $ snag [url or file]
+    $ snag --optimize "My video.mov" --720p
+    $ snag --optimize --preset maximum https://example.com/video.mp4
 
   Examples
-    $ yoinks https://youtu.be/dQw4w9WgXcQ
-    $ yoinks https://x.com/user/status/123456
-    $ yoinks                 (prompts for a url)
+    $ snag https://youtu.be/dQw4w9WgXcQ
+    $ snag https://x.com/user/status/123456
+    $ snag                 (prompts for a url)
 
   Options
     --theme <mode>       use auto, light, or dark for this run
@@ -50,7 +50,7 @@ const HELP = `
     --concurrency N      parallel batch downloads (1-16, default 1)
     --save               remember output, format, resolution, cookies, preset, and theme
     --doctor             check dependencies and paths
-    --update             update spidercam/yoinks and yt-dlp
+    --update             update spidercam/snag and yt-dlp
 
   Pass multiple URLs for sequential downloads, or pipe one URL per line.
   A format or quality flag with a URL skips the picker.
@@ -60,7 +60,7 @@ const HELP = `
 const args = parseArgs(process.argv.slice(2))
 
 if (args.error) {
-  console.error(`yoinks: ${args.error}\nTry “yoinks --help” for usage.`)
+  console.error(`snag: ${args.error}\nTry “snag --help” for usage.`)
   process.exit(1)
 }
 
@@ -70,7 +70,7 @@ if (args.help) {
 }
 
 if (args.version) {
-  console.log('spidercam/yoinks', VERSION)
+  console.log('spidercam/snag', VERSION)
   process.exit(0)
 }
 
@@ -85,7 +85,7 @@ function suppressFfiExperimentalWarning() {
 
 async function run() {
   if (args.command === 'doctor') {
-    console.log('spidercam/yoinks', VERSION)
+    console.log('spidercam/snag', VERSION)
     return doctor()
   }
   if (args.command === 'update') {
@@ -94,7 +94,7 @@ async function run() {
       throw new Error('Use install.sh to install from a source checkout.')
     const parent = path.resolve(path.dirname(script), '../..')
     const prefix = path.basename(parent) === 'lib' ? path.dirname(parent) : parent
-    execFileSync('sh', [script], {stdio: 'inherit', env: {...process.env, YOINKS_PREFIX: prefix}})
+    execFileSync('sh', [script], {stdio: 'inherit', env: {...process.env, SNAG_PREFIX: prefix}})
     await updateYtDlp(console.log)
     return
   }
@@ -182,11 +182,11 @@ async function run() {
   if (outcome.urls) return batch(outcome.urls, options, batchOpts)
   if (outcome.filepath) {
     if (outcome.summary) console.error(outcome.summary)
-    console.log(`✓ yoinked → ${outcome.filepath}`)
+    console.log(`✓ snagged → ${outcome.filepath}`)
   }
 }
 
 await run().catch(error => {
-  console.error('yoinks:', error instanceof Error ? error.message : String(error))
+  console.error('snag:', error instanceof Error ? error.message : String(error))
   process.exitCode = 1
 })

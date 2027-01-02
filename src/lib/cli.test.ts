@@ -7,7 +7,7 @@ import test, {describe, type TestContext} from 'node:test'
 import {findFfmpeg} from './ytdlp.js'
 
 async function sandbox(t: TestContext) {
-  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-cli-'))
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-cli-'))
   t.after(() => fs.rm(home, {recursive: true, force: true}))
   const output = path.join(home, 'my downloads')
   const cli = path.resolve('dist/cli.js')
@@ -100,7 +100,7 @@ describe('CLI integration', {concurrency: true}, () => {
   test('packaged --update runs the installer and then updates yt-dlp offline', async t => {
     const {home} = await sandbox(t)
     const bin = path.join(home, 'bin')
-    const installed = path.join(home, 'node_modules', 'yoinks')
+    const installed = path.join(home, 'node_modules', 'snag')
     await fs.mkdir(bin)
     await fs.mkdir(installed, {recursive: true})
     execFileSync('pnpm', ['pack', '--pack-destination', home])
@@ -115,7 +115,7 @@ describe('CLI integration', {concurrency: true}, () => {
     }
     const stub = (name: string, script: string) =>
       fs.writeFile(path.join(bin, name), `#!/bin/sh\nset -eu\n${script}`, {mode: 0o755})
-    await stub('curl', 'tar -czf source.tar.gz -C "$HOME" node_modules/yoinks/package.json')
+    await stub('curl', 'tar -czf source.tar.gz -C "$HOME" node_modules/snag/package.json')
     await stub(
       'pnpm',
       `
@@ -125,14 +125,14 @@ describe('CLI integration', {concurrency: true}, () => {
         shift
         dest="."
         if [ "\${1:-}" = "--pack-destination" ]; then dest="$2"; fi
-        echo packed > "$dest/yoinks.tgz"
+        echo packed > "$dest/snag.tgz"
         ;;
       bin) echo "$HOME/bin" ;;
     esac
   `,
     )
     await stub('npm', 'echo "npm $*" >> "$HOME/steps"')
-    await stub('yoinks', 'echo "yoinks $*" >> "$HOME/steps"')
+    await stub('snag', 'echo "snag $*" >> "$HOME/steps"')
     await stub('yt-dlp', 'echo "yt-dlp $*" >> "$HOME/steps"')
     const result = spawnSync(process.execPath, [path.join(installed, 'dist/cli.js'), '--update'], {
       env: {...process.env, HOME: home, PATH: bin},
@@ -147,9 +147,9 @@ describe('CLI integration', {concurrency: true}, () => {
     const realHome = await fs.realpath(home)
     assert.match(
       steps[3]!,
-      new RegExp(`^npm install -g --prefix ${realHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} .*/yoinks\\.tgz$`),
+      new RegExp(`^npm install -g --prefix ${realHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} .*/snag\\.tgz$`),
     )
-    assert.deepEqual(steps.slice(4), ['yoinks --version', 'yt-dlp --version', 'yt-dlp -U'])
+    assert.deepEqual(steps.slice(4), ['snag --version', 'yt-dlp --version', 'yt-dlp -U'])
   })
 
   test('interactive CLI opens presets for a local file, backs out and restores the terminal', async t => {
@@ -178,7 +178,7 @@ describe('CLI integration', {concurrency: true}, () => {
     let back = false
     // OpenTUI's differential cell renderer skips unchanged space cells between
     // words on screen transitions, so match tokens rather than contiguous spaces.
-    const hasInputScreen = (raw: string) => raw.includes('Paste') && raw.includes('video') && raw.includes('yoink')
+    const hasInputScreen = (raw: string) => raw.includes('Paste') && raw.includes('video') && raw.includes('snag')
     child.stderr.on('data', chunk => {
       errors += chunk
     })

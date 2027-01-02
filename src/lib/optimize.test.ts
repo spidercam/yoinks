@@ -44,7 +44,7 @@ test('optimization accepts paths as single arguments and validates presets and f
 })
 
 test('mixed URL and local file arguments do not force optimization on remote URLs', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-mixed-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-mixed-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const file = path.join(dir, 'clip.mp4')
   await fs.writeFile(file, '')
@@ -55,7 +55,7 @@ test('mixed URL and local file arguments do not force optimization on remote URL
 })
 
 test('terminal drops accept quotes, escaped spaces and file URLs', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const file = path.join(dir, 'my video.mov')
   await fs.writeFile(file, '')
@@ -69,7 +69,7 @@ test('terminal drops accept quotes, escaped spaces and file URLs', async t => {
 test('compression caps height, preserves existing files and cleans up after failure', async t => {
   const ffmpeg = await findFfmpeg()
   if (!ffmpeg) return t.skip('requires FFmpeg')
-  const output = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-'))
+  const output = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-'))
   t.after(() => fs.rm(output, {recursive: true, force: true}))
   const source = path.join(output, 'my video.avi')
   const existing = path.join(output, 'my video.optimized.mp4')

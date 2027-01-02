@@ -6,7 +6,7 @@ import type {CliArgs, Preferences} from './args.js'
 import {type Preset, presets} from './optimize.js'
 import type {DownloadChoice} from './ytdlp.js'
 
-export function preferences(args: CliArgs, file = path.join(os.homedir(), '.config/yoinks/preferences.json')) {
+export function preferences(args: CliArgs, file = path.join(os.homedir(), '.config/snag/preferences.json')) {
   let saved: Preferences = {}
   if (fs.existsSync(file)) {
     let parsed: unknown

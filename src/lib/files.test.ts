@@ -6,7 +6,7 @@ import test from 'node:test'
 import {publish} from './files.js'
 
 test('publish writes to target when free and numbers subsequent collisions', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-publish-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-publish-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const src1 = path.join(dir, 'src1.mp4')
   const src2 = path.join(dir, 'src2.mp4')

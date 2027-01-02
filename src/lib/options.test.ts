@@ -8,7 +8,7 @@ import {publish} from './files.js'
 import {directChoice, preferences} from './options.js'
 
 test('preferences persist only on request and CLI flags override saved settings', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-settings-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-settings-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const file = path.join(dir, 'settings.json')
   const read = (...args: string[]) => preferences(parseArgs(args), file)
@@ -31,7 +31,7 @@ test('preferences persist only on request and CLI flags override saved settings'
 })
 
 test('preferences rejects malformed JSON and non-object shapes cleanly', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-bad-prefs-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-bad-prefs-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const file = path.join(dir, 'settings.json')
   for (const content of ['{bad json', 'null', '[]', '"string"', '{"output": 123}']) {
@@ -44,7 +44,7 @@ test('preferences rejects malformed JSON and non-object shapes cleanly', async t
 })
 
 test('concurrent downloads never overwrite existing files', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-files-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-files-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const dest = path.join(dir, 'movie.mp4')
   const src = path.join(dir, 'new.mp4')

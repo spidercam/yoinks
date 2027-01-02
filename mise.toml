@@ -2,13 +2,13 @@
 _.path = ["{{env.HOME}}/.blood/toolchains/v0.0.30", "{{env.HOME}}/.blood/bin"]
 
 [tasks.verify]
-description = "Type-check, lint, build, and test the TypeScript yoinks CLI"
+description = "Type-check, lint, build, and test the TypeScript snag CLI"
 run = "pnpm typecheck && pnpm lint && pnpm test"
 
 [tasks."build:blood"]
-description = "Type-check, lint, test, and build the native Blood yoinks CLI"
-run = "cd blood && blood check && blood lint && blood test && blood build --release --lto=thin -o ../dist/yoinks-native"
+description = "Type-check, lint, test, and build the native Blood snag CLI"
+run = "cd blood && blood check && blood lint && blood test && blood build --release --lto=thin -o ../dist/snag-native"
 
 [tasks."test:blood"]
-description = "Run native Blood unit tests for yoinks"
+description = "Run native Blood unit tests for snag"
 run = "cd blood && blood check && blood lint && blood test"

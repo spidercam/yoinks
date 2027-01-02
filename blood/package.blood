@@ -1,8 +1,8 @@
 Package {
-    name: "yoinks_native"
+    name: "snag_native"
     version: "0.1.0"
     toolchain: "0.0.30"
-    entry: "yoinks_native.main"
+    entry: "snag_native.main"
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio, .Tty]
     ffi: .Some { value: Ffi {} }
     deps: [

@@ -16,7 +16,7 @@ import {
 } from './ytdlp.js'
 
 test('probe stays in memory and temporary metadata is removed on success, failure or abort', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-test-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-test-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const ytdlp = path.join(dir, 'fake')
   await fs.writeFile(
@@ -26,13 +26,13 @@ test('probe stays in memory and temporary metadata is removed on success, failur
       'if [ "$2" = "-J" ]; then echo \'{"title":"sample"}\'; exit; fi',
       'if [ "$4" = "--wait" ]; then',
       '  grep -q sample "$3" || exit 1',
-      '  echo "YOINK|1|2|NA|NA|NA"',
+      '  echo "SNAG|1|2|NA|NA|NA"',
       '  exec sleep 10',
       'fi',
       'if [ "$4" = "--audio" ]; then',
       '  file="$(dirname "$3")/sample.mp3"',
       '  grep -q sample "$3" || exit 1',
-      '  echo audio > "$file"; echo "YOINK_FILE:$file"; exit 0',
+      '  echo audio > "$file"; echo "SNAG_FILE:$file"; exit 0',
       'fi',
       'test "$2" = "--load-info-json" && grep -q sample "$3" && echo "ERROR: metadata found" >&2',
       'exit 1',
@@ -97,7 +97,7 @@ test('probe stays in memory and temporary metadata is removed on success, failur
 })
 
 test('parseSha256Sums and verifyFileSha256 validate release checksums', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-sha-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-sha-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const file = path.join(dir, 'yt-dlp_macos')
   await fs.writeFile(file, 'binary-payload')
@@ -125,8 +125,8 @@ test('parseSha256Sums and verifyFileSha256 validate release checksums', async t 
   )
 })
 
-test('download parses YOINK_FILE sentinel, flushes unterminated stdout, and resets part per playlist item', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-pl-'))
+test('download parses SNAG_FILE sentinel, flushes unterminated stdout, and resets part per playlist item', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-pl-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const ytdlp = path.join(dir, 'fake-pl')
   await fs.writeFile(
@@ -139,14 +139,14 @@ test('download parses YOINK_FILE sentinel, flushes unterminated stdout, and rese
       'done',
       'echo "/not/a/real/output/path"',
       'echo "[info] a: Downloading 1 format(s): 137+140"',
-      'echo "YOINK|50|100|NA|NA|NA"',
-      'echo "YOINK|10|50|NA|NA|NA"',
+      'echo "SNAG|50|100|NA|NA|NA"',
+      'echo "SNAG|10|50|NA|NA|NA"',
       'echo audio1 > "$out/01.mp3"',
-      'echo "YOINK_FILE:$out/01.mp3"',
+      'echo "SNAG_FILE:$out/01.mp3"',
       'echo "[info] b: Downloading 1 format(s): 137+140"',
-      'echo "YOINK|5|100|NA|NA|NA"',
+      'echo "SNAG|5|100|NA|NA|NA"',
       'echo audio2 > "$out/02.mp3"',
-      'printf "YOINK_FILE:%s" "$out/02.mp3"',
+      'printf "SNAG_FILE:%s" "$out/02.mp3"',
     ].join('\n'),
     {mode: 0o700},
   )
@@ -174,7 +174,7 @@ test('download parses YOINK_FILE sentinel, flushes unterminated stdout, and rese
 })
 
 test('second playlist publication failure rolls back only new files', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-rollback-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-rollback-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const outDir = path.join(dir, 'downloads')
   await fs.mkdir(outDir)
@@ -188,7 +188,7 @@ while [ "$1" != "-o" ]; do shift; done
 out=$(dirname "$2")
 for file in 01.mp3 02.mp3; do
   echo new > "$out/$file"
-  echo "YOINK_FILE:$out/$file"
+  echo "SNAG_FILE:$out/$file"
 done`,
     {mode: 0o700},
   )
@@ -218,7 +218,7 @@ done`,
 })
 
 test('downloadYtDlpBinary fetches SHA2-256SUMS first and downloads binary from the resolved release URL', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-dl-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-dl-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const payload = Buffer.from('#!/bin/sh\necho 2026.01.01\n')
   const hash = createHash('sha256').update(payload).digest('hex')

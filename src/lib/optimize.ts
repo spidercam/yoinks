@@ -100,7 +100,7 @@ export async function optimize(
   const subArgs = keepSubs ? ['-map', '0:s?', '-c:s', 'mov_text'] : []
 
   await fs.mkdir(options.output, {recursive: true})
-  const staging = await fs.mkdtemp(path.join(options.output, '.yoinks-'))
+  const staging = await fs.mkdtemp(path.join(options.output, '.snag-'))
   const temp = path.join(staging, 'output.mp4')
   try {
     if (options.maxSize) {

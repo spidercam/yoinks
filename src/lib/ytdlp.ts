@@ -10,7 +10,7 @@ import {publish} from './files.js'
 import {formatBytes} from './format.js'
 import {type Conversion, ensureQuickTimeCompatible, formatTimestamp, validateVideo} from './quicktime.js'
 
-const YOINKS_DIR = path.join(os.homedir(), '.yoinks', 'bin')
+const SNAG_DIR = path.join(os.homedir(), '.snag', 'bin')
 const RELEASE_BASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
 
 function ytDlpAssetName(): string {
@@ -124,7 +124,7 @@ export async function downloadYtDlpBinary(dest: string, signal?: AbortSignal): P
 export async function ensureYtDlp(onStatus: (message: string) => void, signal?: AbortSignal): Promise<string> {
   if (await commandWorks('yt-dlp', ['--version'])) return 'yt-dlp'
 
-  const local = path.join(YOINKS_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
+  const local = path.join(SNAG_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
   if (await commandWorks(local, ['--version'])) return local
 
   onStatus('first run: fetching yt-dlp…')
@@ -133,8 +133,8 @@ export async function ensureYtDlp(onStatus: (message: string) => void, signal?: 
 
 /**
  * Update whichever yt-dlp installation is active (Homebrew, system standalone,
- * or the copy managed in ~/.yoinks/bin). Failures are logged rather than fatal
- * so a yoinks update still succeeds.
+ * or the copy managed in ~/.snag/bin). Failures are logged rather than fatal
+ * so a snag update still succeeds.
  */
 export async function updateYtDlp(onStatus: (message: string) => void): Promise<void> {
   if (await commandWorks('yt-dlp', ['--version'])) {
@@ -166,7 +166,7 @@ export async function updateYtDlp(onStatus: (message: string) => void): Promise<
     return
   }
 
-  const local = path.join(YOINKS_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
+  const local = path.join(SNAG_DIR, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp')
   if (await commandWorks(local, ['--version'])) {
     onStatus('Updating bundled yt-dlp…')
     try {
@@ -350,9 +350,9 @@ export type DownloadHandlers = {
   onProcessing: (progress?: Conversion) => void
 }
 
-const PROGRESS_PREFIX = 'YOINK|'
+const PROGRESS_PREFIX = 'SNAG|'
 const PROGRESS_TEMPLATE = `${PROGRESS_PREFIX}%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s`
-const FILE_PREFIX = 'YOINK_FILE:'
+const FILE_PREFIX = 'SNAG_FILE:'
 
 const activeChildren = new Set<ChildProcess>()
 process.on('exit', () => {
@@ -389,7 +389,7 @@ export async function downloadAll(
   signal?: AbortSignal,
 ): Promise<string[]> {
   await fs.mkdir(opts.outDir, {recursive: true})
-  const staging = await fs.mkdtemp(path.join(path.resolve(opts.outDir), '.yoinks-'))
+  const staging = await fs.mkdtemp(path.join(path.resolve(opts.outDir), '.snag-'))
   const metadata = opts.infoJson && !opts.playlist ? path.join(staging, '.probe.json') : undefined
   const cleanup = () => {
     try {

@@ -2,7 +2,7 @@ import {BoxRenderable, type RenderContext, StyledText, type TextChunk, TextRende
 import type {Theme} from '../theme.js'
 import {chunk, paletteFor} from './style.js'
 
-const ART = ['▓ ▓ █▀█ ▀█▀ █▀▄█ █ █ █▀▀', '▀█▀ █ ▓  ▓  █  ▓ ▓▀▄ ▀▀▓', ' ▀  ▀▀▀ ▀▀▀ ▀  ▀ ▀ ▀ ▀▀▀']
+const ART = ['█▀▀ █▀▄█ █▀█ █▀▀▀', '▀▀▓ █  ▓ █▀▓ █ ▀▓', '▀▀▀ ▀  ▀ ▀ ▀ ▀▀▀▀']
 const GRID = ART.map(line => [...line])
 const ROWS = GRID.length
 const COLS = GRID[0]!.length
@@ -87,7 +87,7 @@ export class LogoView {
     this.phase = this.animated ? 'intro' : 'idle'
 
     this.box = new BoxRenderable(ctx, {
-      id: 'yoinks-logo',
+      id: 'snag-logo',
       flexDirection: 'column',
       flexShrink: 0,
       width: COLS,
@@ -99,7 +99,7 @@ export class LogoView {
 
     this.rows = GRID.map((_, row) => {
       const text = new TextRenderable(ctx, {
-        id: `yoinks-logo-${row}`,
+        id: `snag-logo-${row}`,
         height: 1,
         content: buildRowStyledText(row, this.phase, 0, this.delays[row]!, this.theme),
       })

@@ -16,7 +16,7 @@ test('isMediaFile recognizes common video extensions case-insensitively', () => 
 })
 
 test('localFile resolves media files and rejects non-media files by default', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-local-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-local-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const video = path.join(dir, 'sample clip.mp4')
   const note = path.join(dir, 'notes.txt')

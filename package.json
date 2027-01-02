@@ -1,10 +1,10 @@
 {
-  "name": "yoinks",
+  "name": "snag",
   "version": "0.5.0",
-  "description": "yoink any video from YouTube, X, Instagram, Threads & 1800+ sites — right from your terminal. paste. yoink. done.",
+  "description": "snag any video from YouTube, X, Instagram, Threads & 1800+ sites — right from your terminal. paste. snag. done.",
   "type": "module",
   "bin": {
-    "yoinks": "dist/cli.js"
+    "snag": "dist/cli.js"
   },
   "files": [
     "dist",
@@ -50,11 +50,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/spidercam/yoinks.git"
+    "url": "git+https://github.com/spidercam/snag.git"
   },
-  "homepage": "https://github.com/spidercam/yoinks#readme",
+  "homepage": "https://github.com/spidercam/snag#readme",
   "bugs": {
-    "url": "https://github.com/spidercam/yoinks/issues"
+    "url": "https://github.com/spidercam/snag/issues"
   },
   "private": true
 }

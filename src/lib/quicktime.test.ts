@@ -184,7 +184,7 @@ test('ensureQuickTimeCompatible converts a real VP9+Opus webm to H.264+AAC mp4 a
     return
   }
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-qt-test-'))
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-qt-test-'))
   t.after(() => fs.rm(tmpDir, {recursive: true, force: true}))
 
   const webmPath = path.join(tmpDir, 'sample.webm')
@@ -240,7 +240,7 @@ test('ensureQuickTimeCompatible converts a real VP9+Opus webm to H.264+AAC mp4 a
 test('rejects an unreadable MP4 without modifying it', async t => {
   const cmd = await findFfmpeg()
   assert.ok(cmd)
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-corrupt-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-corrupt-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const file = path.join(dir, 'invalid.mp4')
   await fs.writeFile(file, 'invalid')

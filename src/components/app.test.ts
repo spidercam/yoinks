@@ -56,7 +56,7 @@ test('OpenTUI app renders input screen, accepts clipboard via Tab, and cycles th
 })
 
 test('OpenTUI app opens preset screen for local file, toggles h/r/s options, and backs out on Esc', async t => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'yoinks-app-'))
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'snag-app-'))
   t.after(() => fs.rm(dir, {recursive: true, force: true}))
   const file = path.join(dir, 'sample.mov')
   await fs.writeFile(file, '')

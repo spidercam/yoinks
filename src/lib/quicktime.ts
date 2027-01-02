@@ -456,7 +456,7 @@ export async function ensureQuickTimeCompatible(
 
   const dir = path.dirname(plan.targetPath)
   const stem = path.basename(plan.targetPath, '.mp4')
-  const tempPath = path.join(dir, `.${stem}.yoinks-qt-${process.pid}-${Date.now()}.mp4`)
+  const tempPath = path.join(dir, `.${stem}.snag-qt-${process.pid}-${Date.now()}.mp4`)
 
   try {
     await convertVideo(ffmpegCmd, filepath, tempPath, duration, plan.ffmpegArgs, plan.hardwareArgs, opts)

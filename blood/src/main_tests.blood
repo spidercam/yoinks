@@ -1,4 +1,4 @@
-namespace yoinks_native
+namespace snag_native
 
 test "detect_platform recognizes major video hosts and subdomains" {
     assert detect_platform("https://youtu.be/dQw4w9WgXcQ").key == "youtube"
@@ -35,21 +35,21 @@ test "build_ytdlp_args constructs expected flags for MP4 height cap" {
     assert args.contains("/tmp/out")
 }
 
-test "interactive pkg/tui renders yoinks card, platform badge, and updates state" {
+test "interactive pkg/tui renders snag card, platform badge, and updates state" {
     let opts = parse_args(["https://youtu.be/dQw4w9WgXcQ"])
-    let state = yoinks_native.tui_app.new_state(opts, "/tmp/downloads", "")
-    let app = tui.TestApp.new<yoinks_native.tui_app.Msg>(90u16, 28u16)
-    let _ = app.draw() { mut v => yoinks_native.tui_app.draw(mut state, mut v) }
+    let state = snag_native.tui_app.new_state(opts, "/tmp/downloads", "")
+    let app = tui.TestApp.new<snag_native.tui_app.Msg>(90u16, 28u16)
+    let _ = app.draw() { mut v => snag_native.tui_app.draw(mut state, mut v) }
     let screen = app.text()
-    assert screen.contains("yoinks")
+    assert screen.contains("snag")
     assert screen.contains("Detected: YouTube")
     assert screen.contains("MP4 (QuickTime)")
 
-    let act1 = yoinks_native.tui_app.update(mut state, yoinks_native.tui_app.Msg.SetAudio)
+    let act1 = snag_native.tui_app.update(mut state, snag_native.tui_app.Msg.SetAudio)
     assert act1 == .Redraw
-    let act2 = yoinks_native.tui_app.update(mut state, yoinks_native.tui_app.Msg.Set720)
+    let act2 = snag_native.tui_app.update(mut state, snag_native.tui_app.Msg.Set720)
     assert act2 == .Redraw
-    let act3 = yoinks_native.tui_app.update(mut state, yoinks_native.tui_app.Msg.Submit)
+    let act3 = snag_native.tui_app.update(mut state, snag_native.tui_app.Msg.Submit)
     assert act3 == .Quit
     assert state.submitted
     assert state.format == .Audio

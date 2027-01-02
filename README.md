@@ -1,55 +1,57 @@
-# yoinks
+# snag
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <img src="assets/logo-light.svg" alt="yoinks" width="288">
+  <img src="assets/logo-light.svg" alt="snag" width="204">
 </picture>
 
-yoink any video. paste. yoink. done.
+snag any video. paste. snag. done.
+
+> Originally forked from Pablo Stanley's [yoinks](https://github.com/pablostanley/yoinks)
+> tool, now rebuilt using [OpenTUI](https://github.com/anomalyco/opentui) — a native
+> Zig-backed terminal renderer.
 
 Download videos from YouTube, X/Twitter, Instagram, Threads, TikTok and
 1,800+ other sites — right from your terminal. Paste a url, pick a
 resolution (or audio-only mp3), done. No popups, no fake download buttons,
 no sketchy redirects.
 
-<img src="assets/home.png" alt="yoinks home screen — paste a link and hit yoink" width="100%">
+<img src="assets/home.png" alt="snag home screen — paste a link and hit snag" width="100%">
 
-## Install the spidercam fork
+## Install
 
 Use Node 26.4+ and pnpm on macOS or Linux. The installer builds the current
 `master` branch and installs into pnpm's global bin directory.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/spidercam/yoinks/master/install.sh | sh
-yoinks --version
-yoinks --doctor
-yoinks --update
+curl -fsSL https://raw.githubusercontent.com/spidercam/snag/master/install.sh | sh
+snag --version
+snag --doctor
+snag --update
 ```
 
-To pin the source, set `YOINKS_REF` to a commit SHA or a tag such as
-`refs/tags/v1.2.3`. Set `YOINKS_SHA256` to the trusted SHA256 hex digest of
+To pin the source, set `SNAG_REF` to a commit SHA or a tag such as
+`refs/tags/v1.2.3`. Set `SNAG_SHA256` to the trusted SHA256 hex digest of
 the compressed source archive to verify it before extraction. Both settings
-apply to `sh install.sh` and `yoinks --update`.
+apply to `sh install.sh` and `snag --update`.
 
-The npm registry package is the upstream project. This fork identifies
-itself as `spidercam/yoinks`. The doctor command checks the active tools
-and fetches yt-dlp on first use if missing. `yoinks --update` updates both
-`yoinks` and `yt-dlp`.
+The doctor command checks the active tools and fetches `yt-dlp` on first use
+if missing. `snag --update` updates both `snag` and `yt-dlp`.
 
 ## Direct and batch downloads
 
 ```sh
-yoinks --best "$url"
-yoinks --1080p "$url" "$second_url"
-yoinks --audio "$url"
-yoinks --original "$url"
-yoinks --cookies chrome "$url"
-yoinks --playlist "$playlist_url"
-yoinks --start 0:15 --end 1:30 "$url"
-yoinks --subs=en "$url"
-yoinks --concurrency 3 "$url" "$second_url" "$third_url"
-yoinks --save --720p --mp4 --cookies safari --theme dark --output "$HOME/Movies"
-yoinks < urls.txt
+snag --best "$url"
+snag --1080p "$url" "$second_url"
+snag --audio "$url"
+snag --original "$url"
+snag --cookies chrome "$url"
+snag --playlist "$playlist_url"
+snag --start 0:15 --end 1:30 "$url"
+snag --subs=en "$url"
+snag --concurrency 3 "$url" "$second_url" "$third_url"
+snag --save --720p --mp4 --cookies safari --theme dark --output "$HOME/Movies"
+snag < urls.txt
 ```
 
 Paste several whitespace-separated URLs in the input box or pass them
@@ -58,7 +60,7 @@ completed paths to stdout and reports progress and errors on stderr.
 It continues after individual failures and exits nonzero if any failed.
 
 Use `--save` to persist format, resolution, output directory, browser
-cookies, and compression preset in `~/.config/yoinks/preferences.json`. Pass `--cookies none` with
+cookies, and compression preset in `~/.config/snag/preferences.json`. Pass `--cookies none` with
 `--save` to clear a saved browser. Saved choices come first in the
 interactive picker and apply automatically in batch mode. A resolution
 flag limits known heights, allowing sources with missing height metadata.
@@ -73,54 +75,54 @@ Existing files are preserved with numbered names for new downloads.
 
 ## Compress videos
 
-Drag a local video into the Yoinks input box or run `yoinks "My video.mov"`
+Drag a local video into the snag input box or run `snag "My video.mov"`
 to open the compression picker. For a link, choose **Download & optimize…**
 in the format picker. To skip the picker, use these commands.
 
 ```sh
-yoinks --optimize "My video.mov"
-yoinks --optimize --720p "My video.mov"
-yoinks --optimize --hevc "My video.mov"
-yoinks --max-size 25MB "My video.mov"
-yoinks --optimize --no-keep-original --preset light "$url"
-yoinks --optimize --preset maximum one.mp4 two.mov
+snag --optimize "My video.mov"
+snag --optimize --720p "My video.mov"
+snag --optimize --hevc "My video.mov"
+snag --max-size 25MB "My video.mov"
+snag --optimize --no-keep-original --preset light "$url"
+snag --optimize --preset maximum one.mp4 two.mov
 ```
 
 **Balanced** is the default (or your saved `--preset`). **Light** favors
 quality and **Maximum** favors smaller files. All three use lossy H.264
 video (or H.265 with `--hevc`) and AAC audio, keeping the first video and
-first audio track. On macOS, Yoinks tries VideoToolbox first and falls
+first audio track. On macOS, snag tries VideoToolbox first and falls
 back to libx264/libx265. Pass `--max-size` (e.g. `25MB`, `10M`, `500KB`)
-to set a hard size limit. Yoinks checks the two-pass encode and retries once
-at a lower bitrate if possible. If the result still exceeds the limit, Yoinks
+to set a hard size limit. snag checks the two-pass encode and retries once
+at a lower bitrate if possible. If the result still exceeds the limit, snag
 reports an error and discards the oversized copy. The original stays in place.
 Local files only require FFmpeg.
 
-Yoinks keeps the source resolution (rounded to even dimensions) unless
+snag keeps the source resolution (rounded to even dimensions) unless
 you pass a height cap such as `--720p`. Saved download resolution limits
-do not apply. For links, Yoinks downloads the best original first.
+do not apply. For links, snag downloads the best original first.
 
-Yoinks saves a numbered, collision-safe
+snag saves a numbered, collision-safe
 `.optimized.mp4` copy in your output directory (normally `~/Downloads`,
 or use `--output DIR`). It reports both sizes and the percentage saved.
-If the copy is no smaller, Yoinks discards it and returns the original
+If the copy is no smaller, snag discards it and returns the original
 path. With `--optimize`, piped input accepts one file or URL per line.
 
 ## Usage
 
 ```sh
-$ yoinks https://youtu.be/dQw4w9WgXcQ    # straight to the format picker
-$ yoinks                                 # prompts for a url
-$ yoinks --theme light                   # force the light palette
+$ snag https://youtu.be/dQw4w9WgXcQ    # straight to the format picker
+$ snag                                 # prompts for a url
+$ snag --theme light                   # force the light palette
 ```
 
-yoinks takes over the terminal (full-screen, centered — and restores your
+snag takes over the terminal (full-screen, centered — and restores your
 scrollback on exit). Pick a format with ↑/↓ (or j/k, or number keys) and
 hit enter. `esc` goes back, `^c` quits. In the optimize picker, press `h`
 to toggle HEVC, `r` to cycle resolution caps, and `s` to cycle target file
 sizes. On the done screen, press `o` to open the file, `f` to reveal it in
 Finder/your file manager, `c` to copy its path, or `z` to optimize it. Or
-just use the mouse — the yoink button, the format list and the footer hints
+just use the mouse — the snag button, the format list and the footer hints
 are all clickable, and clicking the logo takes you back home. Files are
 saved to `~/Downloads`, and the file path is printed to your terminal when
 you're done.
@@ -131,17 +133,23 @@ click the theme control in the footer to cycle through `auto`, `light`, and
 `dark` for the current session. Use `--theme auto`, `--theme light`, or
 `--theme dark` to choose the starting theme for one launch.
 
-<img src="assets/download-options.png" alt="yoinks format picker — resolutions with estimated file sizes, plus audio-only mp3" width="100%">
+<img src="assets/download-options.png" alt="snag format picker — resolutions with estimated file sizes, plus audio-only mp3" width="100%">
 
 ## How it works
 
 - Powered by [yt-dlp](https://github.com/yt-dlp/yt-dlp). On first run,
-  yoinks downloads the standalone yt-dlp binary to `~/.yoinks/bin` —
+  snag downloads the standalone yt-dlp binary to `~/.snag/bin` —
   no Python required. If you already have yt-dlp installed, it uses yours.
 - ffmpeg (needed for merging high-res streams and mp3 extraction) is found
   on your PATH, with `ffmpeg-static` as a bundled fallback.
-- The UI is [OpenTUI](https://github.com/anomalyco/opentui) — a native
-  Zig-backed terminal renderer.
+- The UI is built with [OpenTUI](https://github.com/anomalyco/opentui) — a
+  native Zig-backed terminal renderer.
+
+## Credits
+
+Originally forked from [yoinks](https://github.com/pablostanley/yoinks) by
+[Pablo Stanley](https://github.com/pablostanley), and rebuilt from Ink/React
+onto [OpenTUI](https://github.com/anomalyco/opentui).
 
 ## Development
 
@@ -155,11 +163,11 @@ pnpm test             # build and run unit and integration tests
 ```
 
 To try it as a global command without publishing: `pnpm add -g link:.`, then run
-`yoinks` anywhere.
+`snag` anywhere.
 
 ## A note on fair use
 
-yoinks is a personal-archiving tool. Downloading content may violate a
+snag is a personal-archiving tool. Downloading content may violate a
 platform's terms of service — only download what you have the right to
 keep, and be excellent to creators.
 

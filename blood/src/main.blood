@@ -1,4 +1,4 @@
-namespace yoinks_native
+namespace snag_native
 
 @derive(Copy, std.Eq)
 pub enum Format {
@@ -339,14 +339,14 @@ pub fn read_clipboard_url() -> str needs { std.sys.Process } {
 }
 
 priv fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("yoinks (Blood native) — yoink any video. paste. yoink. done.\n\nUsage:\n  yoinks [options] <url> [url...]\n\nOptions:\n  -h, --help         show this help\n  -v, --version      show version\n  --doctor           check yt-dlp, ffmpeg, ffprobe, VideoToolbox\n  --theme MODE       use auto, light, or dark\n  --mp4              QuickTime-compatible MP4 (default)\n  --original         keep source codecs\n  --audio            MP3 audio only\n  --best             best available resolution\n  --1080p / --720p   cap video height\n  --output DIR       destination directory (default ~/Downloads)\n  --cookies NAME     browser cookies (safari, chrome, firefox, none)\n  --playlist         download full playlist\n  --start / --end    trim section timestamps\n  --subs[=LANGS]     embed subtitles\n")?
+    std.sys.Stdio.write_out("snag (Blood native) — snag any video. paste. snag. done.\n\nUsage:\n  snag [options] <url> [url...]\n\nOptions:\n  -h, --help         show this help\n  -v, --version      show version\n  --doctor           check yt-dlp, ffmpeg, ffprobe, VideoToolbox\n  --theme MODE       use auto, light, or dark\n  --mp4              QuickTime-compatible MP4 (default)\n  --original         keep source codecs\n  --audio            MP3 audio only\n  --best             best available resolution\n  --1080p / --720p   cap video height\n  --output DIR       destination directory (default ~/Downloads)\n  --cookies NAME     browser cookies (safari, chrome, firefox, none)\n  --playlist         download full playlist\n  --start / --end    trim section timestamps\n  --subs[=LANGS]     embed subtitles\n")?
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let raw = std.os.args()
     let opts = parse_args(raw)
     if !opts.error.is_empty() {
-        std.sys.Stdio.write_err_bytes("yoinks: ${opts.error}\n")?
+        std.sys.Stdio.write_err_bytes("snag: ${opts.error}\n")?
         return 1
     }
     if opts.help {
@@ -354,7 +354,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         return 0
     }
     if opts.version {
-        std.sys.Stdio.write_out("yoinks-native 0.1.0 (Blood)\n")?
+        std.sys.Stdio.write_out("snag-native 0.1.0 (Blood)\n")?
         return 0
     }
     if opts.doctor {
@@ -362,7 +362,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         let ffmpeg = check_tool("ffmpeg", "-version")
         let ffprobe = check_tool("ffprobe", "-version")
         let vt = check_videotoolbox()
-        std.sys.Stdio.write_out("yoinks doctor (Blood native)\n  yt-dlp:       ${ytdlp}\n  ffmpeg:       ${ffmpeg}\n  ffprobe:      ${ffprobe}\n  VideoToolbox: ${vt}\n")?
+        std.sys.Stdio.write_out("snag doctor (Blood native)\n  yt-dlp:       ${ytdlp}\n  ffmpeg:       ${ffmpeg}\n  ffprobe:      ${ffprobe}\n  VideoToolbox: ${vt}\n")?
         return 0
     }
 
@@ -373,7 +373,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     if opts.urls.is_empty() {
         let clip_url = read_clipboard_url()
         let picked = provide { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
-            yoinks_native.tui_app.run_interactive(opts, out_dir, clip_url)
+            snag_native.tui_app.run_interactive(opts, out_dir, clip_url)
         }
         match move picked {
             .Some(chosen) => {
@@ -390,11 +390,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
 
     for url in opts.urls {
         if !is_probably_url(url) {
-            std.sys.Stdio.write_err_bytes("yoinks: not a valid http(s) URL: ${url}\n")?
+            std.sys.Stdio.write_err_bytes("snag: not a valid http(s) URL: ${url}\n")?
             return 1
         }
         let plat = detect_platform(url)
-        std.sys.Stdio.write_out("[yoinks] ${plat.label} -> ${out_dir}\n")?
+        std.sys.Stdio.write_out("[snag] ${plat.label} -> ${out_dir}\n")?
         let ytdlp_args = build_ytdlp_args(opts, url, out_dir)
         let cmd = std.sys.Command {
             program: "yt-dlp"
