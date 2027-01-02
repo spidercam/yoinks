@@ -1,5 +1,8 @@
-import {execFileSync, spawn} from 'node:child_process'
+import {execFile, execFileSync, spawn} from 'node:child_process'
 import path from 'node:path'
+import {promisify} from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 const READ_COMMANDS: Array<[string, string[]]> =
   process.platform === 'darwin'
@@ -23,10 +26,11 @@ const WRITE_COMMANDS: Array<[string, string[]]> =
           ['xsel', ['--clipboard', '--input']],
         ]
 
-export function readClipboard(): string {
+export async function readClipboardAsync(): Promise<string> {
   for (const [command, args] of READ_COMMANDS) {
     try {
-      return execFileSync(command, args, {encoding: 'utf8', timeout: 500, stdio: ['ignore', 'pipe', 'ignore']})
+      const {stdout} = await execFileAsync(command, args, {encoding: 'utf8', timeout: 500})
+      return stdout
     } catch {
       // tool missing or clipboard empty — try the next one
     }

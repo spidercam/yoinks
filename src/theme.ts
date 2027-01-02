@@ -1,5 +1,3 @@
-import React, {createContext, type ReactNode, useContext} from 'react'
-
 export const THEME_MODES = ['auto', 'light', 'dark'] as const
 export type ThemeMode = (typeof THEME_MODES)[number]
 
@@ -46,18 +44,8 @@ const themes: Record<ThemeMode, Theme> = {
   },
 }
 
-const ThemeContext = createContext<Theme>(themes.auto)
-
 export function themeFor(mode: ThemeMode): Theme {
   return themes[mode]
-}
-
-export function ThemeProvider({mode, children}: {mode: ThemeMode; children: ReactNode}) {
-  return React.createElement(ThemeContext.Provider, {value: themeFor(mode)}, children)
-}
-
-export function useTheme(): Theme {
-  return useContext(ThemeContext)
 }
 
 export function isThemeMode(value: unknown): value is ThemeMode {

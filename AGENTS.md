@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`yoinks` is a terminal video downloader and optimizer CLI built with TypeScript, Ink, yt-dlp, and FFmpeg (with an experimental Blood native CLI under `blood/`).
+`yoinks` is a terminal video downloader and optimizer CLI built with TypeScript, OpenTUI, yt-dlp, and FFmpeg (with an experimental Blood native CLI under `blood/`).
 
 ## Verification
 

@@ -37,15 +37,19 @@ export async function verifyFileSha256(filepath: string, expectedHex: string): P
 }
 
 const commandOutputCache = new Map<string, string>()
+const commandWorksCache = new Map<string, Promise<boolean>>()
 
 export function getCachedCommandOutput(cmd: string, args: string[]): string | undefined {
   return commandOutputCache.get(`${cmd}\0${args.join('\0')}`)
 }
 
 // async on purpose: a spawnSync here blocks the event loop, which freezes
-// ink mid-frame — the user hits enter and sees nothing until it returns
+// the UI mid-frame — the user hits enter and sees nothing until it returns
 function commandWorks(cmd: string, args: string[]): Promise<boolean> {
-  return new Promise(resolve => {
+  const key = `${cmd}\0${args.join('\0')}`
+  const cached = commandWorksCache.get(key)
+  if (cached) return cached
+  const promise = new Promise<boolean>(resolve => {
     let child: ChildProcess
     try {
       child = spawn(cmd, args, {stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000})
@@ -61,11 +65,17 @@ function commandWorks(cmd: string, args: string[]): Promise<boolean> {
     child.on('error', () => resolve(false))
     child.on('close', code => {
       if (code === 0 && stdout) {
-        commandOutputCache.set(`${cmd}\0${args.join('\0')}`, stdout)
+        commandOutputCache.set(key, stdout)
       }
       resolve(code === 0)
     })
   })
+  commandWorksCache.set(key, promise)
+  // Do not permanently cache failures in case the binary is downloaded later in the session.
+  void promise.then(ok => {
+    if (!ok) commandWorksCache.delete(key)
+  })
+  return promise
 }
 
 const GITHUB_RELEASE_DOWNLOAD_RE = /^(https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/download\/[^/]+\/)/

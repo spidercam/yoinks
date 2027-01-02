@@ -4,7 +4,6 @@ import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import type {Outcome} from './app.js'
 import {parseArgs} from './lib/args.js'
-import {readClipboard} from './lib/clipboard.js'
 import {batch, doctor} from './lib/commands.js'
 import {preferences} from './lib/options.js'
 import {isProbablyUrl} from './lib/platforms.js'
@@ -75,6 +74,15 @@ if (args.version) {
   process.exit(0)
 }
 
+function suppressFfiExperimentalWarning() {
+  const original = process.emitWarning
+  process.emitWarning = function emitWarning(this: NodeJS.Process, warning: string | Error, ...rest: unknown[]) {
+    const message = typeof warning === 'string' ? warning : warning.message
+    if (message.includes('FFI is an experimental feature')) return
+    return (original as (...a: unknown[]) => void).call(this, warning, ...rest)
+  } as typeof process.emitWarning
+}
+
 async function run() {
   if (args.command === 'doctor') {
     console.log('spidercam/yoinks', VERSION)
@@ -126,47 +134,34 @@ async function run() {
   if (urls.length && (args.direct || urls.length > 1 || !process.stdin.isTTY || !process.stdout.isTTY)) {
     return batch(urls, options, batchOpts)
   }
-  const initialUrl = args.initialUrl
-  const initialThemeMode = args.themeMode ?? options.theme ?? 'auto'
 
-  const isTTY = Boolean(process.stdout.isTTY)
+  suppressFfiExperimentalWarning()
 
-  // no url given — offer the clipboard url (⇥ to paste) when it already holds one
-  let clipboardUrl: string | undefined
-  if (!initialUrl && isTTY) {
-    const clipped = readClipboard().trim()
-    // reject multi-line clipboard content — new URL() silently strips newlines
-    if (clipped && !/\s/.test(clipped) && isProbablyUrl(clipped)) clipboardUrl = clipped
-  }
-  const enterAltScreen = () => process.stdout.write('\x1b[?1049h\x1b[H')
-  // also switch mouse tracking off — a crash can skip React effect cleanup
-  const leaveAltScreen = () => process.stdout.write('\x1b[?1006l\x1b[?1000l\x1b[?1049l')
+  const [{createCliRenderer}, {runApp}] = await Promise.all([import('@opentui/core'), import('./app.js')])
 
-  if (isTTY) {
-    enterAltScreen()
-    process.on('exit', leaveAltScreen)
-    // restore the terminal BEFORE a crash prints, or the stack trace is
-    // wiped along with the alternate screen and the app looks like it
-    // silently quit
-    for (const event of ['uncaughtException', 'unhandledRejection'] as const) {
-      process.on(event, (error: unknown) => {
-        leaveAltScreen()
-        console.error(error)
-        process.exit(1)
-      })
+  const renderer = await createCliRenderer({
+    screenMode: 'alternate-screen',
+    exitOnCtrlC: false,
+    useMouse: true,
+    consoleMode: 'disabled',
+    targetFps: 30,
+  })
+
+  const restoreOnCrash = (error: unknown) => {
+    try {
+      renderer.destroy()
+    } catch {
+      // best-effort terminal restore
     }
+    console.error(error)
+    process.exit(1)
   }
-
-  const [{render}, {createElement}, {App}, {captureFrames}] = await Promise.all([
-    import('ink'),
-    import('react'),
-    import('./app.js'),
-    import('./lib/click-map.js'),
-  ])
+  process.once('uncaughtException', restoreOnCrash)
+  process.once('unhandledRejection', restoreOnCrash)
 
   let outcome: Outcome = {}
-  const {waitUntilExit} = render(
-    createElement(App, {
+  try {
+    outcome = await runApp(renderer, {
       options,
       optimizeOptions,
       defaultPreset: args.preset ?? options.preset,
@@ -175,20 +170,15 @@ async function run() {
       start: args.start,
       end: args.end,
       keepOriginal: args.keepOriginal,
-      initialUrl,
-      clipboardUrl,
-      initialThemeMode,
-      onOutcome: (result: Outcome) => {
-        outcome = result
-      },
-    }),
-    // keep a copy of every frame so clicks can be hit-tested against it
-    {stdout: captureFrames(process.stdout)},
-  )
+      initialUrl: args.initialUrl,
+      initialThemeMode: args.themeMode ?? options.theme ?? 'auto',
+    })
+  } finally {
+    process.off('uncaughtException', restoreOnCrash)
+    process.off('unhandledRejection', restoreOnCrash)
+    renderer.destroy()
+  }
 
-  await waitUntilExit()
-
-  if (isTTY) leaveAltScreen()
   if (outcome.urls) return batch(outcome.urls, options, batchOpts)
   if (outcome.filepath) {
     if (outcome.summary) console.error(outcome.summary)

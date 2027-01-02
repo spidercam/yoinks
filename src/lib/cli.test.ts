@@ -176,6 +176,9 @@ describe('CLI integration', {concurrency: true}, () => {
     let screen = ''
     let errors = ''
     let back = false
+    // OpenTUI's differential cell renderer skips unchanged space cells between
+    // words on screen transitions, so match tokens rather than contiguous spaces.
+    const hasInputScreen = (raw: string) => raw.includes('Paste') && raw.includes('video') && raw.includes('yoink')
     child.stderr.on('data', chunk => {
       errors += chunk
     })
@@ -184,7 +187,7 @@ describe('CLI integration', {concurrency: true}, () => {
       if (!back && screen.includes('Balanced')) {
         back = true
         child.stdin.write('\x1b')
-      } else if (back && screen.includes('Paste a link or drop a video') && !child.stdin.writableEnded) {
+      } else if (back && hasInputScreen(screen) && !child.stdin.writableEnded) {
         child.stdin.end('\x03')
       }
     })
@@ -194,7 +197,7 @@ describe('CLI integration', {concurrency: true}, () => {
     })
     assert.equal(code, 0, errors || screen.slice(-500))
     assert.match(screen, /Balanced/)
-    assert.match(screen, /Paste a link or drop a video/)
+    assert.ok(hasInputScreen(screen))
     assert.ok(screen.includes('\x1b[?1049l'))
   })
 })

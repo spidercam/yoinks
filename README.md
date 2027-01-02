@@ -16,7 +16,7 @@ no sketchy redirects.
 
 ## Install the spidercam fork
 
-Use Node 22+ and pnpm on macOS or Linux. The installer builds the current
+Use Node 26.4+ and pnpm on macOS or Linux. The installer builds the current
 `master` branch and installs into pnpm's global bin directory.
 
 ```sh
@@ -140,8 +140,8 @@ click the theme control in the footer to cycle through `auto`, `light`, and
   no Python required. If you already have yt-dlp installed, it uses yours.
 - ffmpeg (needed for merging high-res streams and mp3 extraction) is found
   on your PATH, with `ffmpeg-static` as a bundled fallback.
-- The UI is [Ink](https://github.com/vadimdemedes/ink) — React for the
-  terminal.
+- The UI is [OpenTUI](https://github.com/anomalyco/opentui) — a native
+  Zig-backed terminal renderer.
 
 ## Development
 
