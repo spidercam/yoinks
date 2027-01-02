@@ -1,5 +1,5 @@
 [env]
-_.path = ["{{env.HOME}}/.blood/bin"]
+_.path = ["{{env.HOME}}/.blood/toolchains/v0.0.30", "{{env.HOME}}/.blood/bin"]
 
 [tasks.verify]
 description = "Type-check, lint, build, and test the TypeScript yoinks CLI"
