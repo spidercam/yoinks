@@ -41,6 +41,10 @@ test('recognizes only supported modes and cycles through all of them', () => {
 test('auto delegates to terminal colors while forced modes own the full surface', () => {
   assert.deepEqual(themeFor('auto'), {
     mode: 'auto',
+    success: '#29975b',
+    error: '#d64d50',
+    warning: '#ba851b',
+    accent: '#398acb',
     primary: undefined,
     gray: undefined,
     dark: undefined,
@@ -101,4 +105,34 @@ test('supports -- end-of-options for filenames starting with a dash', () => {
   assert.equal(parsed.error, undefined)
   assert.equal(parsed.optimize, 'balanced')
   assert.equal(parsed.initialUrl, '-clip.mp4')
+})
+
+test('parses --gif, --audio-format, and --sponsorblock flags', () => {
+  const gifArgs = parseArgs(['--gif', 'https://youtu.be/abc'])
+  assert.equal(gifArgs.gif, true)
+  assert.equal(gifArgs.direct, true)
+
+  const flacArgs = parseArgs(['--audio-format', 'flac', 'https://youtu.be/abc'])
+  assert.equal(flacArgs.audioFormat, 'flac')
+  assert.equal(flacArgs.format, 'audio')
+  assert.equal(flacArgs.direct, true)
+
+  assert.match(parseArgs(['--audio-format', 'ogg']).error ?? '', /mp3, m4a, wav, or flac/)
+
+  const sbArgs = parseArgs(['--sponsorblock', 'https://youtu.be/abc'])
+  assert.equal(sbArgs.sponsorBlock, true)
+  assert.equal(parseArgs(['--no-sponsorblock', 'https://youtu.be/abc']).sponsorBlock, false)
+
+  const metaArgs = parseArgs([
+    '--embed-meta',
+    '--limit-rate',
+    '5M',
+    '--template=%(title)s.%(ext)s',
+    'https://youtu.be/abc',
+  ])
+  assert.equal(metaArgs.embedMeta, true)
+  assert.equal(metaArgs.limitRate, '5M')
+  assert.equal(metaArgs.template, '%(title)s.%(ext)s')
+  assert.equal(parseArgs(['--no-embed-meta', 'https://youtu.be/abc']).embedMeta, false)
+  assert.match(parseArgs(['--limit-rate', 'fast']).error ?? '', /5M or 500K/)
 })

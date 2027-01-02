@@ -44,11 +44,14 @@ if missing. `snag --update` updates both `snag` and `yt-dlp`.
 snag --best "$url"
 snag --1080p "$url" "$second_url"
 snag --audio "$url"
+snag --audio-format flac "$url"
 snag --original "$url"
 snag --cookies chrome "$url"
 snag --playlist "$playlist_url"
 snag --start 0:15 --end 1:30 "$url"
-snag --subs=en "$url"
+snag --gif --start 0:10 --end 0:18 "$url"
+snag --subs=en --embed-meta --sponsorblock "$url"
+snag --limit-rate 5M --template "%(uploader)s - %(title)s.%(ext)s" "$url"
 snag --concurrency 3 "$url" "$second_url" "$third_url"
 snag --save --720p --mp4 --cookies safari --theme dark --output "$HOME/Movies"
 snag < urls.txt
@@ -118,14 +121,26 @@ $ snag --theme light                   # force the light palette
 
 snag takes over the terminal (full-screen, centered — and restores your
 scrollback on exit). Pick a format with ↑/↓ (or j/k, or number keys) and
-hit enter. `esc` goes back, `^c` quits. In the optimize picker, press `h`
-to toggle HEVC, `r` to cycle resolution caps, and `s` to cycle target file
-sizes. On the done screen, press `o` to open the file, `f` to reveal it in
-Finder/your file manager, `c` to copy its path, or `z` to optimize it. Or
-just use the mouse — the snag button, the format list and the footer hints
-are all clickable, and clicking the logo takes you back home. Files are
-saved to `~/Downloads`, and the file path is printed to your terminal when
-you're done.
+hit enter. `esc` goes back, `^c` quits.
+
+- **Home screen**: paste a URL, multiple URLs (launches an in-TUI batch queue
+  with live progress and `r` retry for failed items), a playlist URL (opens an
+  interactive checklist), or drag a local video file. Press `^p` to edit & save
+  preferences, or `^r` to search recent downloads.
+- **Format picker**: press `t` to trim (`start`/`end`), `c` to clip to a video
+  chapter, `s` to cycle subtitles, `a` to cycle audio format (`MP3`/`M4A`/`WAV`/`FLAC`),
+  `b` to toggle SponsorBlock, or `m` to embed metadata & cover art. Choose
+  **Export as GIF** or **Download & optimize…** directly from the list.
+- **Optimize & Export (local or remote)**: press `h` to toggle HEVC, `r` to
+  cycle resolution caps, `s` to cycle size caps (including Discord 10 MB and
+  Slack 25 MB), `t` to trim, and `a` to cycle extracted audio formats.
+- **Done screen**: press `o` to open the file, `f` to reveal it in Finder/your
+  file manager, `c` to copy its path, or `z` to optimize it.
+
+Or just use the mouse — the snag button, toggle pills, format list and footer
+hints are all clickable with hover feedback, and clicking the logo takes you
+back home. Files are saved to `~/Downloads`, and the file path is printed to
+your terminal when you're done.
 
 The default `auto` theme uses your terminal's own foreground and background,
 so it follows light and dark terminal themes without guessing. Press `^t` or

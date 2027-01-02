@@ -72,7 +72,7 @@ export function createFramedInput(
       height: 1,
       width: 4,
       flexShrink: 0,
-      content: styled(chunk('│ ', borderStyle), chunk('❯ ', {fg: palette.primary})),
+      content: styled(chunk('│ ', borderStyle), chunk('❯ ', {fg: palette.accent})),
     }),
   )
 
@@ -108,9 +108,40 @@ export function createFramedInput(
   box.add(leftCol)
 
   if (button) {
-    const fillColor = buttonDim ? palette.gray : palette.primary
-    const capStyle = {fg: fillColor, bold: true, dim: buttonDim && theme.dimSecondary}
+    const paintButton = (hover: boolean) => {
+      const fillColor = hover ? palette.accent : buttonDim ? palette.gray : palette.primary
+      const capStyle = {fg: fillColor, bold: true, dim: buttonDim && theme.dimSecondary}
+      return [
+        styled(chunk('▄'.repeat(buttonW), capStyle)),
+        styled(
+          chunk(`  ${button}  `, {
+            bg: theme.inverseButton && !hover ? undefined : fillColor,
+            fg: theme.inverseButton ? undefined : palette.dark,
+            inverse: theme.inverseButton && !buttonDim && !hover,
+            dim: buttonDim && theme.dimSecondary,
+            bold: true,
+          }),
+        ),
+        styled(chunk('▀'.repeat(buttonW), capStyle)),
+      ]
+    }
+    const rows = paintButton(false).map(
+      (content, index) =>
+        new TextRenderable(ctx, {
+          id: `${id}-btn-${['top', 'mid', 'bot'][index]}`,
+          height: 1,
+          content,
+        }),
+    )
+    const highlight = (hover: boolean) => {
+      if (!buttonDim)
+        paintButton(hover).forEach((content, index) => {
+          rows[index]!.content = content
+        })
+    }
     const buttonBox = new BoxRenderable(ctx, {
+      onMouseOver: () => highlight(true),
+      onMouseOut: () => highlight(false),
       id: `${id}-btn`,
       flexDirection: 'column',
       width: buttonW,
@@ -119,27 +150,7 @@ export function createFramedInput(
         if (event.button === 0 && !buttonDim) onButtonClick?.()
       },
     })
-    buttonBox.add(
-      new TextRenderable(ctx, {id: `${id}-btn-top`, height: 1, content: styled(chunk('▄'.repeat(buttonW), capStyle))}),
-    )
-    buttonBox.add(
-      new TextRenderable(ctx, {
-        id: `${id}-btn-mid`,
-        height: 1,
-        content: styled(
-          chunk(`  ${button}  `, {
-            bg: theme.inverseButton ? undefined : fillColor,
-            fg: theme.inverseButton ? undefined : palette.dark,
-            inverse: theme.inverseButton && !buttonDim,
-            dim: buttonDim && theme.dimSecondary,
-            bold: true,
-          }),
-        ),
-      }),
-    )
-    buttonBox.add(
-      new TextRenderable(ctx, {id: `${id}-btn-bot`, height: 1, content: styled(chunk('▀'.repeat(buttonW), capStyle))}),
-    )
+    for (const row of rows) buttonBox.add(row)
     box.add(buttonBox)
   }
 

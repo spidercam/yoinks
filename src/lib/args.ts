@@ -4,22 +4,43 @@ import {type Preset, parseByteSize, presets} from './optimize.js'
 import {isProbablyUrl} from './platforms.js'
 import {parseTimestamp} from './quicktime.js'
 
+export const AUDIO_FORMATS = ['mp3', 'm4a', 'wav', 'flac'] as const
+export type AudioFormat = (typeof AUDIO_FORMATS)[number]
+
+export function isAudioFormat(value: unknown): value is AudioFormat {
+  return typeof value === 'string' && (AUDIO_FORMATS as readonly string[]).includes(value)
+}
+
+export const FILENAME_STYLES = ['title', 'uploader', 'date'] as const
+export type FilenameStyle = (typeof FILENAME_STYLES)[number]
+
+export function isFilenameStyle(value: unknown): value is FilenameStyle {
+  return typeof value === 'string' && (FILENAME_STYLES as readonly string[]).includes(value)
+}
+
 export type Preferences = {
   format?: 'mp4' | 'original' | 'audio'
+  audioFormat?: AudioFormat
   height?: number
   output?: string
   cookies?: string
   preset?: Preset
   theme?: ThemeMode
+  sponsorBlock?: boolean
+  embedMeta?: boolean
+  limitRate?: string
+  filenameStyle?: FilenameStyle
 }
 
 export type CliArgs = Preferences & {
   optimize?: Preset
+  gif?: boolean
   hevc?: boolean
   maxSize?: number
   start?: number
   end?: number
   subs?: boolean | string
+  template?: string
   keepOriginal?: boolean
   concurrency?: number
   urls?: string[]
@@ -60,6 +81,32 @@ export function parseArgs(args: string[]): CliArgs {
       result.command = arg === '--doctor' ? 'doctor' : 'update'
     } else if (arg === '--optimize') {
       result.optimize ??= 'balanced'
+      result.direct = true
+    } else if (arg === '--gif') {
+      result.gif = true
+      result.direct = true
+    } else if (arg === '--sponsorblock') {
+      result.sponsorBlock = true
+    } else if (arg === '--no-sponsorblock') {
+      result.sponsorBlock = false
+    } else if (arg === '--embed-meta') {
+      result.embedMeta = true
+    } else if (arg === '--no-embed-meta') {
+      result.embedMeta = false
+    } else if (arg === '--limit-rate' || arg.startsWith('--limit-rate=')) {
+      const value = arg === '--limit-rate' ? args[++index] : arg.slice('--limit-rate='.length)
+      if (!value || !/^\d+(?:\.\d+)?[kmg]?$/i.test(value))
+        return {...result, error: '--limit-rate needs a rate like 5M or 500K'}
+      result.limitRate = value
+    } else if (arg === '--template' || arg.startsWith('--template=')) {
+      const value = arg === '--template' ? args[++index] : arg.slice('--template='.length)
+      if (!value || value.startsWith('-')) return {...result, error: '--template needs an output template'}
+      result.template = value
+    } else if (arg === '--audio-format' || arg.startsWith('--audio-format=')) {
+      const value = arg === '--audio-format' ? args[++index] : arg.slice('--audio-format='.length)
+      if (!isAudioFormat(value)) return {...result, error: '--audio-format needs mp3, m4a, wav, or flac'}
+      result.audioFormat = value
+      result.format ??= 'audio'
       result.direct = true
     } else if (arg === '--hevc') {
       result.hevc = true
@@ -149,8 +196,9 @@ export function parseArgs(args: string[]): CliArgs {
   if (!result.optimize && local.some(input => !localFile(input)))
     return {...result, error: 'expected HTTP(S) URLs or existing video files'}
   if (local.length && result.playlist) return {...result, error: '--playlist requires URLs'}
-  if ((local.length || result.optimize) && (result.format === 'audio' || result.format === 'original'))
+  if ((local.length || result.optimize) && result.format === 'original')
     return {...result, error: 'optimization requires MP4 video'}
+  if (result.optimize && result.format === 'audio') return {...result, error: 'optimization requires MP4 video'}
   if (positional.length > 1) result.urls = positional
   result.initialUrl = positional[0]
   return result

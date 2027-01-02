@@ -2,6 +2,11 @@ import {RGBA, StyledText, TextAttributes, type TextChunk} from '@opentui/core'
 import {type Theme, type ThemeMode, themeFor} from '../theme.js'
 
 type ThemePalette = {
+  success: RGBA
+  error: RGBA
+  warning: RGBA
+  accent: RGBA
+  highlightBg?: RGBA
   primary?: RGBA
   gray?: RGBA
   dark?: RGBA
@@ -19,6 +24,11 @@ export function paletteFor(theme: Theme): ThemePalette {
   if (!cached) {
     const resolved = themeFor(theme.mode)
     cached = {
+      success: RGBA.fromHex(resolved.success),
+      error: RGBA.fromHex(resolved.error),
+      warning: RGBA.fromHex(resolved.warning),
+      accent: RGBA.fromHex(resolved.accent),
+      highlightBg: resolved.highlightBg ? RGBA.fromHex(resolved.highlightBg) : undefined,
       primary: resolved.primary ? RGBA.fromHex(resolved.primary) : undefined,
       gray: resolved.gray ? RGBA.fromHex(resolved.gray) : undefined,
       dark: resolved.dark ? RGBA.fromHex(resolved.dark) : undefined,

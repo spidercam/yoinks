@@ -4,6 +4,11 @@ export type ThemeMode = (typeof THEME_MODES)[number]
 export type Theme = {
   mode: ThemeMode
   /** Undefined means “use the terminal's own foreground/background”. */
+  success: string
+  error: string
+  warning: string
+  accent: string
+  highlightBg?: string
   primary?: string
   gray?: string
   dark?: string
@@ -15,6 +20,11 @@ export type Theme = {
 const themes: Record<ThemeMode, Theme> = {
   auto: {
     mode: 'auto',
+    success: '#29975b',
+    error: '#d64d50',
+    warning: '#ba851b',
+    accent: '#398acb',
+
     // Leaving colors unset is more reliable than trying to detect whether a
     // terminal is light or dark. ANSI defaults already follow its theme.
     primary: undefined,
@@ -26,6 +36,12 @@ const themes: Record<ThemeMode, Theme> = {
   },
   light: {
     mode: 'light',
+    success: '#147744',
+    error: '#b52836',
+    warning: '#925800',
+    accent: '#135fb4',
+    highlightBg: '#e5effc',
+
     primary: '#18181b',
     gray: '#52525b',
     dark: '#ffffff',
@@ -35,6 +51,12 @@ const themes: Record<ThemeMode, Theme> = {
   },
   dark: {
     mode: 'dark',
+    success: '#62d59a',
+    error: '#ff808a',
+    warning: '#f4bf64',
+    accent: '#77baff',
+    highlightBg: '#27374c',
+
     primary: '#ffffff',
     gray: '#a1a1aa',
     dark: '#18181b',

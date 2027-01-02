@@ -35,15 +35,21 @@ const HELP = `
     --preset NAME        light, balanced (default), or maximum (implies --optimize)
     --hevc               use HEVC (H.265) for smaller optimized MP4s (implies --optimize)
     --max-size SIZE      enforce a maximum file size like 25MB (implies --optimize)
+    --gif                export video or clip as an animated GIF
     --no-keep-original   remove downloaded source after optimizing a URL
     --start TIME         trim start (e.g. 15, 1:30, 0:01:30)
     --end TIME           trim end (e.g. 45, 2:00, 0:02:00)
     --subs[=LANGS]       download and embed subtitles (e.g. --subs or --subs=en,es)
+    --sponsorblock       remove SponsorBlock segments on supported sites
+    --embed-meta         embed title, artist, and cover-art thumbnail into output
+    --limit-rate RATE    cap download speed (e.g. 5M, 500K)
+    --template TPL       custom yt-dlp output filename template
     --best               best available resolution
     --1080p              cap height (also --720p, --2160p, etc.)
     --mp4                QuickTime-compatible video (default)
     --original           keep source codecs
-    --audio              MP3 only
+    --audio              audio-only download (default mp3)
+    --audio-format FMT   audio format: mp3, m4a, wav, or flac (implies --audio)
     --output DIR         destination (default ~/Downloads)
     --cookies NAME       read browser cookies (safari, chrome, firefox, or none)
     --playlist           download an entire playlist instead of a single video
@@ -125,7 +131,12 @@ async function run() {
     playlist: args.playlist,
     optimize: activeOptimize,
     optimizeOptions,
+    gif: args.gif,
     subs: args.subs,
+    sponsorBlock: args.sponsorBlock ?? options.sponsorBlock,
+    embedMeta: args.embedMeta ?? options.embedMeta,
+    limitRate: args.limitRate ?? options.limitRate,
+    template: args.template,
     start: args.start,
     end: args.end,
     keepOriginal: args.keepOriginal,
@@ -167,9 +178,14 @@ async function run() {
       defaultPreset: args.preset ?? options.preset,
       autoOptimize: Boolean(activeOptimize),
       subs: args.subs,
+      sponsorBlock: args.sponsorBlock ?? options.sponsorBlock,
+      embedMeta: args.embedMeta ?? options.embedMeta,
+      limitRate: args.limitRate ?? options.limitRate,
+      template: args.template,
       start: args.start,
       end: args.end,
       keepOriginal: args.keepOriginal,
+      concurrency: args.concurrency,
       initialUrl: args.initialUrl,
       initialThemeMode: args.themeMode ?? options.theme ?? 'auto',
     })

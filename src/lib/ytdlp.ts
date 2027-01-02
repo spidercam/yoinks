@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {Readable} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
+import type {AudioFormat, FilenameStyle} from './args.js'
 import {publish} from './files.js'
 import {formatBytes} from './format.js'
 import {type Conversion, ensureQuickTimeCompatible, formatTimestamp, validateVideo} from './quicktime.js'
@@ -195,13 +196,142 @@ export async function findFfmpeg(): Promise<string | undefined> {
   return undefined
 }
 
+export type Chapter = {
+  title: string
+  start_time: number
+  end_time: number
+}
+
 export type VideoInfo = {
+  thumbnail?: string
   title: string
   uploader?: string
   duration?: number
   webpage_url?: string
   extractor_key?: string
   formats?: RawFormat[]
+  chapters?: Chapter[]
+  subtitles?: Record<string, unknown>
+  automatic_captions?: Record<string, unknown>
+}
+
+export type PlaylistEntry = {
+  id?: string
+  title: string
+  url: string
+  duration?: number
+  uploader?: string
+}
+
+export type PlaylistInfo = {
+  title: string
+  uploader?: string
+  entries: PlaylistEntry[]
+}
+
+export function isPlaylistUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    const host = parsed.hostname.toLowerCase()
+    if (parsed.searchParams.has('list')) return true
+    if ((host.includes('youtube.com') || host.includes('youtu.be')) && parsed.pathname.includes('/playlist'))
+      return true
+    if (parsed.pathname.includes('/sets/') || parsed.pathname.includes('/playlist/')) return true
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function availableSubLanguages(info?: VideoInfo): string[] {
+  if (!info) return []
+  const manual = Object.keys(info.subtitles ?? {}).filter(k => k !== 'live_chat')
+  const auto = Object.keys(info.automatic_captions ?? {}).filter(k => k !== 'live_chat')
+  const langs = [...new Set([...manual, ...auto])]
+  langs.sort((a, b) => {
+    const aEn = a === 'en' ? -2 : a.startsWith('en') ? -1 : 0
+    const bEn = b === 'en' ? -2 : b.startsWith('en') ? -1 : 0
+    if (aEn !== bEn) return aEn - bEn
+    const aManual = manual.includes(a) ? 0 : 1
+    const bManual = manual.includes(b) ? 0 : 1
+    if (aManual !== bManual) return aManual - bManual
+    return a.localeCompare(b)
+  })
+  return langs.slice(0, 8)
+}
+
+export async function probePlaylist(
+  ytdlp: string,
+  url: string,
+  signal?: AbortSignal,
+  opts?: {cookies?: string},
+): Promise<PlaylistInfo | undefined> {
+  const args = ['--ignore-config', '--flat-playlist', '-J', '--no-warnings']
+  if (opts?.cookies) args.push('--cookies-from-browser', opts.cookies)
+  args.push(url)
+
+  const stdout = await new Promise<string>((resolve, reject) => {
+    const child = spawn(ytdlp, args, {signal})
+    activeChildren.add(child)
+    let out = ''
+    let stderr = ''
+    child.stdout.on('data', chunk => (out += chunk))
+    child.stderr.on('data', chunk => (stderr += chunk))
+    child.on('error', error => {
+      activeChildren.delete(child)
+      reject(error)
+    })
+    child.on('close', code => {
+      activeChildren.delete(child)
+      if (code !== 0) reject(new Error(cleanYtDlpError(stderr) || `yt-dlp exited with code ${code}`))
+      else resolve(out)
+    })
+  })
+
+  let raw: {
+    _type?: string
+    title?: string
+    uploader?: string
+    entries?: Array<{
+      id?: string
+      title?: string
+      url?: string
+      webpage_url?: string
+      duration?: number
+      uploader?: string
+    }>
+  }
+  try {
+    raw = JSON.parse(stdout)
+  } catch {
+    return undefined
+  }
+  if (raw._type !== 'playlist' || !Array.isArray(raw.entries) || raw.entries.length <= 1) return undefined
+  const entries: PlaylistEntry[] = []
+  for (const item of raw.entries) {
+    if (!item) continue
+    const entryUrl =
+      item.webpage_url ??
+      (item.url && /^https?:\/\//i.test(item.url)
+        ? item.url
+        : item.id && /youtube\.com|youtu\.be/i.test(url)
+          ? `https://www.youtube.com/watch?v=${item.id}`
+          : undefined)
+    if (!entryUrl) continue
+    entries.push({
+      id: item.id,
+      title: item.title || item.id || entryUrl,
+      url: entryUrl,
+      duration: typeof item.duration === 'number' ? item.duration : undefined,
+      uploader: item.uploader,
+    })
+  }
+  if (entries.length <= 1) return undefined
+  return {
+    title: raw.title || 'Playlist',
+    uploader: raw.uploader,
+    entries,
+  }
 }
 
 type RawFormat = {
@@ -274,7 +404,7 @@ export type DownloadChoice = {
 
 const MAX_VIDEO_CHOICES = 8
 
-export function buildChoices(info: VideoInfo): DownloadChoice[] {
+export function buildChoices(info: VideoInfo, audioFormat: AudioFormat = 'mp3'): DownloadChoice[] {
   const formats = info.formats ?? []
   const choices: DownloadChoice[] = []
 
@@ -321,8 +451,8 @@ export function buildChoices(info: VideoInfo): DownloadChoice[] {
   const audioSizeLabel = audioSize ? ` · ~${formatBytes(audioSize)}` : ''
   choices.push({
     kind: 'audio',
-    label: `audio only · mp3${audioSizeLabel}`,
-    args: ['-f', 'ba/b', '-x', '--audio-format', 'mp3', '--audio-quality', '0'],
+    label: `audio only · ${audioFormat}${audioSizeLabel}`,
+    args: ['-f', 'ba/b', '-x', '--audio-format', audioFormat, '--audio-quality', '0'],
   })
 
   return choices
@@ -370,8 +500,21 @@ export type DownloadOptions = {
   cookies?: string
   playlist?: boolean
   subs?: boolean | string
+  sponsorBlock?: boolean | string
+  embedMeta?: boolean
+  limitRate?: string
+  filenameStyle?: FilenameStyle
+  template?: string
   start?: number
   end?: number
+}
+
+export function resolveOutputTemplate(opts: Pick<DownloadOptions, 'playlist' | 'filenameStyle' | 'template'>): string {
+  if (opts.template) return opts.template
+  const prefix = opts.playlist ? '%(playlist_index)02d - ' : ''
+  if (opts.filenameStyle === 'uploader') return `${prefix}%(uploader).30s - %(title).60s.%(ext)s`
+  if (opts.filenameStyle === 'date') return `${prefix}%(upload_date)s - %(title).60s.%(ext)s`
+  return `${prefix}%(title).60s.%(ext)s`
 }
 
 export async function download(
@@ -436,11 +579,20 @@ async function runDownload(
   signal?: AbortSignal,
   infoJsonPath?: string,
 ) {
-  const outputTemplate = opts.playlist ? '%(playlist_index)02d - %(title).60s.%(ext)s' : '%(title).60s.%(ext)s'
+  const outputTemplate = resolveOutputTemplate(opts)
   const extraArgs: string[] = []
   if (opts.subs && opts.choice.kind !== 'audio') {
     extraArgs.push('--write-subs', '--write-auto-subs', '--embed-subs')
     if (typeof opts.subs === 'string') extraArgs.push('--sub-langs', opts.subs)
+  }
+  if (opts.sponsorBlock) {
+    extraArgs.push('--sponsorblock-remove', typeof opts.sponsorBlock === 'string' ? opts.sponsorBlock : 'default')
+  }
+  if (opts.embedMeta) {
+    extraArgs.push('--embed-metadata', '--embed-thumbnail')
+  }
+  if (opts.limitRate) {
+    extraArgs.push('--limit-rate', opts.limitRate)
   }
   if (opts.start !== undefined || opts.end !== undefined) {
     const startStr = opts.start !== undefined ? formatTimestamp(opts.start) : '00:00:00'

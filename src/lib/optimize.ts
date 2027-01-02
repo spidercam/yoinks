@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import type {AudioFormat} from './args.js'
 import {publish} from './files.js'
 import {formatBytes} from './format.js'
 import {
@@ -258,6 +259,172 @@ export async function optimize(
     const filepath = await publish(temp, path.join(options.output, `${path.parse(source).name}.optimized.mp4`))
     const saved = ((100 * (stat.size - size)) / stat.size).toFixed(1)
     return {filepath, summary: isTrimmed ? `${sizes} · trimmed` : `${sizes} · ${saved}% saved`}
+  } finally {
+    await fs.rm(staging, {recursive: true, force: true})
+  }
+}
+
+export type GifOptions = {
+  output: string
+  width?: number
+  fps?: number
+  start?: number
+  end?: number
+}
+
+/**
+ * Export a video (or trimmed clip) as a high-quality animated GIF using a
+ * 2-pass FFmpeg palettegen/paletteuse pipeline.
+ */
+export async function exportGif(
+  input: string,
+  ffmpeg: string,
+  options: GifOptions,
+  signal: AbortSignal,
+  onProcessing: (progress?: Conversion) => void,
+) {
+  const source = path.resolve(input)
+  const stat = await fs.stat(source)
+  if (!stat.isFile()) throw new Error(`Expected a video file: ${source}`)
+
+  onProcessing()
+  let fullDuration = 0
+  await inspectStreams(ffmpeg, source, signal, seconds => {
+    fullDuration = seconds
+  })
+
+  const start = options.start ?? 0
+  const end = options.end !== undefined ? Math.min(options.end, fullDuration || options.end) : fullDuration
+  const isTrimmed = options.start !== undefined || options.end !== undefined
+  const duration = isTrimmed ? Math.max(0, end - start) : fullDuration
+  if (isTrimmed && fullDuration > 0 && start >= fullDuration) {
+    throw new Error(`--start (${start}s) is past the end of the video (${fullDuration.toFixed(1)}s).`)
+  }
+  const inputArgs: string[] = []
+  if (options.start !== undefined) inputArgs.push('-ss', String(options.start))
+  if (options.end !== undefined) inputArgs.push('-to', String(options.end))
+
+  const fps = Math.max(1, Math.min(30, options.fps ?? 15))
+  const width = Math.max(64, Math.min(1280, options.width ?? 480))
+  const vf = `fps=${fps},scale=min(iw\\,${width}):-1:flags=lanczos`
+
+  await fs.mkdir(options.output, {recursive: true})
+  const staging = await fs.mkdtemp(path.join(options.output, '.snag-gif-'))
+  const palette = path.join(staging, 'palette.png')
+  const temp = path.join(staging, 'output.gif')
+  try {
+    await runFfmpegPass(
+      ffmpeg,
+      source,
+      palette,
+      duration,
+      ['-vf', `${vf},palettegen=stats_mode=diff`, '-frames:v', '1'],
+      {
+        signal,
+        inputArgs,
+        onProcessing: p =>
+          onProcessing(
+            p
+              ? {
+                  fraction: p.fraction * 0.4,
+                  speed: p.speed,
+                  eta: p.eta,
+                }
+              : undefined,
+          ),
+      },
+    )
+    await runFfmpegPass(
+      ffmpeg,
+      source,
+      temp,
+      duration,
+      ['-i', palette, '-lavfi', `${vf} [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=3`, '-loop', '0'],
+      {
+        signal,
+        inputArgs,
+        onProcessing: p =>
+          onProcessing(
+            p
+              ? {
+                  fraction: 0.4 + p.fraction * 0.6,
+                  speed: p.speed,
+                  eta: p.eta,
+                }
+              : undefined,
+          ),
+      },
+    )
+    const {size} = await fs.stat(temp)
+    signal.throwIfAborted()
+    const filepath = await publish(temp, path.join(options.output, `${path.parse(source).name}.gif`))
+    return {filepath, summary: `${formatBytes(size)} · ${fps}fps GIF${isTrimmed ? ' · trimmed' : ''}`}
+  } finally {
+    await fs.rm(staging, {recursive: true, force: true})
+  }
+}
+
+export type ExtractAudioOptions = {
+  output: string
+  format?: AudioFormat
+  start?: number
+  end?: number
+}
+
+const AUDIO_CODEC_ARGS: Record<AudioFormat, string[]> = {
+  mp3: ['-c:a', 'libmp3lame', '-q:a', '0'],
+  m4a: ['-c:a', 'aac', '-b:a', '192k'],
+  wav: ['-c:a', 'pcm_s16le'],
+  flac: ['-c:a', 'flac'],
+}
+
+/**
+ * Extract the primary audio track from a local media file into mp3, m4a, wav,
+ * or flac, honoring optional start/end trim timestamps.
+ */
+export async function extractAudio(
+  input: string,
+  ffmpeg: string,
+  options: ExtractAudioOptions,
+  signal: AbortSignal,
+  onProcessing: (progress?: Conversion) => void,
+) {
+  const source = path.resolve(input)
+  const stat = await fs.stat(source)
+  if (!stat.isFile()) throw new Error(`Expected a media file: ${source}`)
+
+  onProcessing()
+  let fullDuration = 0
+  const streams = await inspectStreams(ffmpeg, source, signal, seconds => {
+    fullDuration = seconds
+  })
+  if (!streams.audio) throw new Error('No audio track found in this file.')
+
+  const start = options.start ?? 0
+  const end = options.end !== undefined ? Math.min(options.end, fullDuration || options.end) : fullDuration
+  const isTrimmed = options.start !== undefined || options.end !== undefined
+  const duration = isTrimmed ? Math.max(0, end - start) : fullDuration
+  if (isTrimmed && fullDuration > 0 && start >= fullDuration) {
+    throw new Error(`--start (${start}s) is past the end of the file (${fullDuration.toFixed(1)}s).`)
+  }
+  const inputArgs: string[] = []
+  if (options.start !== undefined) inputArgs.push('-ss', String(options.start))
+  if (options.end !== undefined) inputArgs.push('-to', String(options.end))
+
+  const format = options.format ?? 'mp3'
+  await fs.mkdir(options.output, {recursive: true})
+  const staging = await fs.mkdtemp(path.join(options.output, '.snag-audio-'))
+  const temp = path.join(staging, `output.${format}`)
+  try {
+    await runFfmpegPass(ffmpeg, source, temp, duration, ['-vn', '-map', '0:a:0', ...AUDIO_CODEC_ARGS[format]], {
+      signal,
+      inputArgs,
+      onProcessing,
+    })
+    const {size} = await fs.stat(temp)
+    signal.throwIfAborted()
+    const filepath = await publish(temp, path.join(options.output, `${path.parse(source).name}.${format}`))
+    return {filepath, summary: `${formatBytes(size)} · ${format.toUpperCase()} audio${isTrimmed ? ' · trimmed' : ''}`}
   } finally {
     await fs.rm(staging, {recursive: true, force: true})
   }

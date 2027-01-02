@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import {formatEta} from './format.js'
 import {addToHistory} from './history.js'
 import {localFile} from './local.js'
-import {type OptimizeOptions, optimize, type Preset} from './optimize.js'
+import {exportGif, extractAudio, type OptimizeOptions, optimize, type Preset} from './optimize.js'
 import {directChoice, type preferences} from './options.js'
 import {isProbablyUrl} from './platforms.js'
 import type {Conversion} from './quicktime.js'
@@ -51,7 +51,12 @@ export type BatchOptions = {
   playlist?: boolean
   optimize?: Preset
   optimizeOptions?: OptimizeOptions
+  gif?: boolean
   subs?: boolean | string
+  sponsorBlock?: boolean | string
+  embedMeta?: boolean
+  limitRate?: string
+  template?: string
   start?: number
   end?: number
   keepOriginal?: boolean
@@ -63,6 +68,8 @@ export type BatchDeps = {
   ensureYtDlp?: typeof ensureYtDlp
   downloadAll?: typeof downloadAll
   optimize?: typeof optimize
+  exportGif?: typeof exportGif
+  extractAudio?: typeof extractAudio
   addToHistory?: typeof addToHistory
   localFile?: typeof localFile
   rm?: typeof fs.rm
@@ -80,6 +87,8 @@ export async function batch(
   const _ensureYtDlp = deps.ensureYtDlp ?? ensureYtDlp
   const _downloadAll = deps.downloadAll ?? downloadAll
   const _optimize = deps.optimize ?? optimize
+  const _exportGif = deps.exportGif ?? exportGif
+  const _extractAudio = deps.extractAudio ?? extractAudio
   const _addToHistory = deps.addToHistory ?? addToHistory
   const _localFile = deps.localFile ?? localFile
   const _rm = deps.rm ?? fs.rm
@@ -149,6 +158,11 @@ export async function batch(
                 cookies: options.cookies,
                 playlist: opts?.playlist,
                 subs: opts?.subs,
+                sponsorBlock: opts?.sponsorBlock ?? options.sponsorBlock,
+                embedMeta: opts?.embedMeta ?? options.embedMeta,
+                limitRate: opts?.limitRate ?? options.limitRate,
+                filenameStyle: options.filenameStyle,
+                template: opts?.template,
                 start: opts?.start,
                 end: opts?.end,
               },
@@ -174,6 +188,62 @@ export async function batch(
         finishInline()
         if (remote) _addToHistory(url)
         for (const file of files) {
+          if (opts?.gif) {
+            const gifResult = await _exportGif(
+              file,
+              ffmpegLocation,
+              {
+                output: options.output,
+                start: remote ? undefined : opts?.start,
+                end: remote ? undefined : opts?.end,
+              },
+              controller.signal,
+              p => {
+                if (p) {
+                  const pct = Math.round(p.fraction * 100)
+                  const conv = conversionLabel(p)
+                  writeInline(`${pct}% ${conv}`)
+                  reportParallelProgress('GIF', pct, conv)
+                } else {
+                  writeInline('Exporting GIF…')
+                }
+              },
+            )
+            finishInline()
+            if (remote && opts?.keepOriginal === false && gifResult.filepath !== file) {
+              await _rm(file, {force: true}).catch(() => {})
+            }
+            error(parallel ? `${itemContext}: ${gifResult.summary}` : gifResult.summary)
+            log(gifResult.filepath)
+            continue
+          }
+          if (!remote && !opts?.optimize && options.format === 'audio') {
+            const audioResult = await _extractAudio(
+              file,
+              ffmpegLocation,
+              {
+                output: options.output,
+                format: options.audioFormat ?? 'mp3',
+                start: opts?.start,
+                end: opts?.end,
+              },
+              controller.signal,
+              p => {
+                if (p) {
+                  const pct = Math.round(p.fraction * 100)
+                  const conv = conversionLabel(p)
+                  writeInline(`${pct}% ${conv}`)
+                  reportParallelProgress('Audio', pct, conv)
+                } else {
+                  writeInline('Extracting audio…')
+                }
+              },
+            )
+            finishInline()
+            error(parallel ? `${itemContext}: ${audioResult.summary}` : audioResult.summary)
+            log(audioResult.filepath)
+            continue
+          }
           if (!opts?.optimize && remote) {
             log(file)
             continue

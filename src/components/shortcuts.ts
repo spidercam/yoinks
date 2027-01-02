@@ -1,4 +1,5 @@
 import {BoxRenderable, type RenderContext, TextRenderable} from '@opentui/core'
+import {truncate} from '../lib/format.js'
 import type {Theme} from '../theme.js'
 import {chunk, paletteFor, styled} from './style.js'
 
@@ -9,7 +10,7 @@ export type ShortcutHint = {
 }
 
 /**
- * Footer bar of shortcut hints joined by `  ·  `. Every clickable hint is its
+ * Footer bar of shortcut hints wrapped between items. Every clickable hint is its
  * own TextRenderable with native Zig hit-testing via `onMouseDown`.
  */
 export class ShortcutsView {
@@ -30,7 +31,8 @@ export class ShortcutsView {
       alignItems: 'center',
       justifyContent: 'center',
       flexShrink: 0,
-      height: 1,
+      flexWrap: 'wrap',
+      columnGap: 2,
     })
   }
 
@@ -38,7 +40,8 @@ export class ShortcutsView {
     this.theme = theme
     this.items = items
     this.leadingSpinner = leading?.spinner ?? ''
-    this.leadingStatus = leading?.status ?? ''
+    this.box.width = Math.max(1, this.ctx.width - 2)
+    this.leadingStatus = truncate(leading?.status ?? '', Math.max(1, this.ctx.width - 4))
     this.rebuild()
   }
 
@@ -60,16 +63,6 @@ export class ShortcutsView {
     }
     this.leadingNode = undefined
 
-    const addSep = (id: string) => {
-      this.box.add(
-        new TextRenderable(this.ctx, {
-          id,
-          height: 1,
-          content: styled(chunk('  ·  ', {fg: palette.gray, dim: this.theme.dimSecondary})),
-        }),
-      )
-    }
-
     if (this.leadingStatus) {
       this.leadingNode = new TextRenderable(this.ctx, {
         id: 'shortcut-leading',
@@ -80,26 +73,35 @@ export class ShortcutsView {
         ),
       })
       this.box.add(this.leadingNode)
-      if (this.items.length > 0) addSep('shortcut-sep-leading')
     }
 
     this.items.forEach((item, index) => {
-      if (index > 0) addSep(`shortcut-sep-${index}`)
-      this.box.add(
-        new TextRenderable(this.ctx, {
-          id: `shortcut-item-${index}`,
-          height: 1,
-          content: styled(
-            chunk(item.key, {fg: palette.primary}),
-            chunk(` ${item.label}`, {fg: palette.gray, dim: this.theme.dimSecondary}),
-          ),
-          onMouseDown: item.onClick
-            ? event => {
-                if (event.button === 0) item.onClick?.()
-              }
-            : undefined,
-        }),
-      )
+      const label = truncate(item.label, Math.max(1, this.ctx.width - item.key.length - 3))
+      const content = (hover: boolean) =>
+        styled(
+          chunk(item.key, {fg: palette.accent, inverse: hover}),
+          chunk(` ${label}`, {
+            fg: hover ? palette.accent : palette.gray,
+            inverse: hover,
+            dim: !hover && this.theme.dimSecondary,
+          }),
+        )
+      const hint = new TextRenderable(this.ctx, {
+        id: `shortcut-item-${index}`,
+        height: 1,
+        flexShrink: 0,
+        content: content(false),
+        onMouseOver: () => {
+          if (item.onClick) hint.content = content(true)
+        },
+        onMouseOut: () => {
+          if (item.onClick) hint.content = content(false)
+        },
+        onMouseDown: event => {
+          if (event.button === 0) item.onClick?.()
+        },
+      })
+      this.box.add(hint)
     })
   }
 }
