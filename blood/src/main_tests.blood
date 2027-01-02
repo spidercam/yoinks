@@ -37,7 +37,7 @@ test "build_ytdlp_args constructs expected flags for MP4 height cap" {
 
 test "interactive pkg/tui renders yoinks card, platform badge, and updates state" {
     let opts = parse_args(["https://youtu.be/dQw4w9WgXcQ"])
-    let state = yoinks_native.tui_app.new_state(opts, "/tmp/downloads")
+    let state = yoinks_native.tui_app.new_state(opts, "/tmp/downloads", "")
     let app = tui.TestApp.new<yoinks_native.tui_app.Msg>(90u16, 28u16)
     let _ = app.draw() { mut v => yoinks_native.tui_app.draw(mut state, mut v) }
     let screen = app.text()

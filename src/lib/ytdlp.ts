@@ -36,19 +36,35 @@ export async function verifyFileSha256(filepath: string, expectedHex: string): P
   }
 }
 
+const commandOutputCache = new Map<string, string>()
+
+export function getCachedCommandOutput(cmd: string, args: string[]): string | undefined {
+  return commandOutputCache.get(`${cmd}\0${args.join('\0')}`)
+}
+
 // async on purpose: a spawnSync here blocks the event loop, which freezes
 // ink mid-frame — the user hits enter and sees nothing until it returns
 function commandWorks(cmd: string, args: string[]): Promise<boolean> {
   return new Promise(resolve => {
     let child: ChildProcess
     try {
-      child = spawn(cmd, args, {stdio: 'ignore', timeout: 10_000})
+      child = spawn(cmd, args, {stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000})
     } catch {
       resolve(false)
       return
     }
+    let stdout = ''
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', chunk => {
+      if (stdout.length < 4096) stdout += chunk
+    })
     child.on('error', () => resolve(false))
-    child.on('close', code => resolve(code === 0))
+    child.on('close', code => {
+      if (code === 0 && stdout) {
+        commandOutputCache.set(`${cmd}\0${args.join('\0')}`, stdout)
+      }
+      resolve(code === 0)
+    })
   })
 }
 

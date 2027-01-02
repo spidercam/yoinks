@@ -18,6 +18,7 @@ pub enum Msg {
 
 pub struct TuiState {
     pub url_input: tui.TextInputState
+    pub clipboard_url: str = ""
     pub format: yoinks_native.Format = .Mp4
     pub height: u64 = 0
     pub playlist: bool = false
@@ -27,13 +28,14 @@ pub struct TuiState {
     pub submitted: bool = false
 }
 
-pub fn new_state(opts: yoinks_native.Options, out_dir: str) -> TuiState {
+pub fn new_state(opts: yoinks_native.Options, out_dir: str, clipboard_url: str) -> TuiState {
     let input = tui.TextInputState.single_line()
     if !opts.urls.is_empty() {
         input.set_text(opts.urls[0].clone())
     }
     TuiState {
         url_input: move input
+        clipboard_url: clipboard_url.clone()
         format: opts.format
         height: opts.height
         playlist: opts.playlist
@@ -63,7 +65,12 @@ priv fn height_label(h: u64) -> str {
 pub fn draw(mut s: TuiState, mut v: tui.View<Msg>) {
     let url = s.url_input.text()
     let plat_text = if url.trim().is_empty() {
-        "Paste a video URL (YouTube, X, Instagram, Threads, TikTok, 1800+ sites)"
+        if !s.clipboard_url.is_empty() {
+            let p = yoinks_native.detect_platform(s.clipboard_url)
+            "Clipboard (${p.label}) · Tab to paste: ${s.clipboard_url}"
+        } else {
+            "Paste a video URL (YouTube, X, Instagram, Threads, TikTok, 1800+ sites)"
+        }
     } else if yoinks_native.is_probably_url(url) {
         let p = yoinks_native.detect_platform(url)
         "Detected: ${p.label}"
@@ -130,7 +137,7 @@ pub fn draw(mut s: TuiState, mut v: tui.View<Msg>) {
         }
 
         // Key hints
-        v.text("↵ yoink · tab focus · f format · r quality · p playlist · esc quit", tui.TextOptions { dim: true })
+        v.text("↵ yoink · tab focus · ^f format · ^r quality · ^p playlist · esc quit", tui.TextOptions { dim: true })
     }
 }
 
@@ -206,6 +213,11 @@ pub fn update(mut s: TuiState, move msg: Msg) -> tui.Action {
 pub fn on_event(mut s: TuiState, ev: terminal.Event, _raw: [u8]) -> tui.Action {
     match ev {
         .Key { code, mods, .. } => {
+            // Tab pastes clipboard URL when input is empty.
+            if code == 9u32 && mods == 0u8 && s.url_input.text().trim().is_empty() && !s.clipboard_url.is_empty() {
+                s.url_input.set_text(s.clipboard_url.clone())
+                return .Redraw
+            }
             // Enter submits the current URL.
             if code == 13u32 && mods == 0u8 {
                 return update(mut s, Msg.Submit)
@@ -230,15 +242,52 @@ pub fn on_event(mut s: TuiState, ev: terminal.Event, _raw: [u8]) -> tui.Action {
     }
 }
 
-pub fn run_interactive(opts: yoinks_native.Options, out_dir: str) -> Option<yoinks_native.Options> needs { std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
-    let state = new_state(opts, out_dir)
+priv fn env_u16(name: str, fallback: u16, min_val: u16, max_val: u16) -> u16 needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(raw) => {
+            match (try std.num.parse_u64(raw.trim())).ok() {
+                .Some(n) => {
+                    if n >= min_val.to_u64() && n <= max_val.to_u64() {
+                        n.to_u16()
+                    } else {
+                        fallback
+                    }
+                }
+                .None => fallback
+            }
+        }
+        .None => fallback
+    }
+}
+
+priv fn resolve_theme(mode: str) -> ui.tokens.Theme needs { std.sys.Env } {
+    if mode == "light" {
+        return ui.tokens.Theme.Light
+    }
+    if mode == "dark" {
+        return ui.tokens.Theme.Dark
+    }
+    // Auto-detect light background from COLORFGBG (e.g. "0;15" or "0;7").
+    if std.sys.Env.var("COLORFGBG") is .Some(fgbg) {
+        if fgbg.ends_with(";15") || fgbg.ends_with(";7") {
+            return ui.tokens.Theme.Light
+        }
+    }
+    ui.tokens.Theme.Dark
+}
+
+pub fn run_interactive(opts: yoinks_native.Options, out_dir: str, clipboard_url: str) -> Option<yoinks_native.Options> needs { std.sys.Env, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys } {
+    let state = new_state(opts, out_dir, clipboard_url)
     let cfg = tui.RunConfig {
         alt_screen: true
         mouse: true
         title: "yoinks"
     }
     let caps = terminal.caps_from_env()
-    let rt = tui.Runtime.new<Msg>(80u16, 24u16, ui.tokens.Theme.Dark, caps, cfg)
+    let cols = env_u16("COLUMNS", 80u16, 40u16, 500u16)
+    let rows = env_u16("LINES", 24u16, 12u16, 200u16)
+    let theme = resolve_theme(opts.theme)
+    let rt = tui.Runtime.new<Msg>(cols, rows, theme, caps, cfg)
     let wch = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wch)
     let rx_ch = std.sync.Channel.new<Msg>(16)

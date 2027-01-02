@@ -24,6 +24,7 @@ pub struct Options {
     pub subs: str = ""
     pub start: str = ""
     pub end: str = ""
+    pub theme: str = "auto"
     pub urls: Vec<str> = []
     pub error: str = ""
 }
@@ -191,6 +192,15 @@ pub fn parse_args(args: Vec<str>) -> Options {
             opts.end = args[i].clone()
         } else if arg.starts_with("--end=") {
             opts.end = arg[6..arg.len()].clone()
+        } else if arg == "--theme" {
+            if i + 1 >= args.len() {
+                opts.error = "--theme needs a mode (auto, light, or dark)"
+                return opts
+            }
+            i += 1
+            opts.theme = ascii_lower(args[i].clone())
+        } else if arg.starts_with("--theme=") {
+            opts.theme = ascii_lower(arg[8..arg.len()].clone())
         } else if parse_height_flag(arg) is .Some(h) {
             opts.height = h
         } else {
@@ -282,8 +292,54 @@ priv fn check_tool(name: str, version_arg: str) -> str needs { std.sys.Process }
     }
 }
 
+priv fn check_videotoolbox() -> str needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "ffmpeg"
+        args: ["-hide_banner", "-encoders"]
+        cwd: ""
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 5000000000
+    }
+    let out: Option<std.sys.Output> = (try std.sys.Process.run(cmd)).ok()
+    match out {
+        .Some(o) => {
+            let h264 = if o.stdout.contains("h264_videotoolbox") { "yes" } else { "no" }
+            let hevc = if o.stdout.contains("hevc_videotoolbox") { "yes" } else { "no" }
+            "h264_videotoolbox=${h264}, hevc_videotoolbox=${hevc}"
+        }
+        .None => "unavailable"
+    }
+}
+
+pub fn read_clipboard_url() -> str needs { std.sys.Process } {
+    let cmd = std.sys.Command {
+        program: "pbpaste"
+        args: []
+        cwd: ""
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Capture
+        timeout_ns: 1000000000
+    }
+    let out: Option<std.sys.Output> = (try std.sys.Process.run(cmd)).ok()
+    match out {
+        .Some(o) => {
+            let trimmed = o.stdout.trim()
+            if trimmed.is_empty() || trimmed.contains("\n") || trimmed.contains("\r") || trimmed.contains(" ") {
+                return ""
+            }
+            if is_probably_url(trimmed) {
+                trimmed.clone()
+            } else {
+                ""
+            }
+        }
+        .None => ""
+    }
+}
+
 priv fn print_help() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("yoinks (Blood native) — yoink any video. paste. yoink. done.\n\nUsage:\n  yoinks [options] <url> [url...]\n\nOptions:\n  -h, --help         show this help\n  -v, --version      show version\n  --doctor           check yt-dlp, ffmpeg, ffprobe\n  --mp4              QuickTime-compatible MP4 (default)\n  --original         keep source codecs\n  --audio            MP3 audio only\n  --best             best available resolution\n  --1080p / --720p   cap video height\n  --output DIR       destination directory (default ~/Downloads)\n  --cookies NAME     browser cookies (safari, chrome, firefox, none)\n  --playlist         download full playlist\n  --start / --end    trim section timestamps\n  --subs[=LANGS]     embed subtitles\n")?
+    std.sys.Stdio.write_out("yoinks (Blood native) — yoink any video. paste. yoink. done.\n\nUsage:\n  yoinks [options] <url> [url...]\n\nOptions:\n  -h, --help         show this help\n  -v, --version      show version\n  --doctor           check yt-dlp, ffmpeg, ffprobe, VideoToolbox\n  --theme MODE       use auto, light, or dark\n  --mp4              QuickTime-compatible MP4 (default)\n  --original         keep source codecs\n  --audio            MP3 audio only\n  --best             best available resolution\n  --1080p / --720p   cap video height\n  --output DIR       destination directory (default ~/Downloads)\n  --cookies NAME     browser cookies (safari, chrome, firefox, none)\n  --playlist         download full playlist\n  --start / --end    trim section timestamps\n  --subs[=LANGS]     embed subtitles\n")?
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
@@ -305,7 +361,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         let ytdlp = check_tool("yt-dlp", "--version")
         let ffmpeg = check_tool("ffmpeg", "-version")
         let ffprobe = check_tool("ffprobe", "-version")
-        std.sys.Stdio.write_out("yoinks doctor (Blood native)\n  yt-dlp:  ${ytdlp}\n  ffmpeg:  ${ffmpeg}\n  ffprobe: ${ffprobe}\n")?
+        let vt = check_videotoolbox()
+        std.sys.Stdio.write_out("yoinks doctor (Blood native)\n  yt-dlp:       ${ytdlp}\n  ffmpeg:       ${ffmpeg}\n  ffprobe:      ${ffprobe}\n  VideoToolbox: ${vt}\n")?
         return 0
     }
 
@@ -314,8 +371,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
 
     // No URL passed -> launch interactive Blood pkg/tui screen!
     if opts.urls.is_empty() {
+        let clip_url = read_clipboard_url()
         let picked = provide { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
-            yoinks_native.tui_app.run_interactive(opts, out_dir)
+            yoinks_native.tui_app.run_interactive(opts, out_dir, clip_url)
         }
         match move picked {
             .Some(chosen) => {

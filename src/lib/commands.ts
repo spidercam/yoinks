@@ -7,7 +7,7 @@ import {type OptimizeOptions, optimize, type Preset} from './optimize.js'
 import {directChoice, type preferences} from './options.js'
 import {isProbablyUrl} from './platforms.js'
 import type {Conversion} from './quicktime.js'
-import {downloadAll, ensureYtDlp, findFfmpeg} from './ytdlp.js'
+import {downloadAll, ensureYtDlp, findFfmpeg, getCachedCommandOutput} from './ytdlp.js'
 
 export function conversionLabel(p: Conversion) {
   return `converting · ${p.speed.toFixed(1)}×${p.eta ? ` · ${formatEta(p.eta)} left` : ''}`
@@ -32,11 +32,14 @@ export async function doctor(deps: DoctorDeps = {}) {
 
   log('Node', process.version, process.execPath)
   log('CLI', process.argv[1])
-  const ffmpeg = await _findFfmpeg()
-  const ytdlp = await _ensureYtDlp(error)
-  log(ytdlp, _execFileSync(ytdlp, ['--version'], {encoding: 'utf8'}).trim())
+  const [ffmpeg, ytdlp] = await Promise.all([_findFfmpeg(), _ensureYtDlp(error)])
+  const cachedYtDlp = deps.execFileSync ? undefined : getCachedCommandOutput(ytdlp, ['--version'])
+  const ytdlpVersion = (cachedYtDlp ?? _execFileSync(ytdlp, ['--version'], {encoding: 'utf8'})).trim()
+  log(ytdlp, ytdlpVersion)
   if (!ffmpeg) throw new Error('Missing FFmpeg')
-  log(ffmpeg, _execFileSync(ffmpeg, ['-version'], {encoding: 'utf8'}).split('\n')[0])
+  const cachedFfmpeg = deps.execFileSync ? undefined : getCachedCommandOutput(ffmpeg, ['-version'])
+  const ffmpegVersion = (cachedFfmpeg ?? _execFileSync(ffmpeg, ['-version'], {encoding: 'utf8'})).split('\n')[0]
+  log(ffmpeg, ffmpegVersion)
   if (platform === 'darwin') {
     const encoders = _execFileSync(ffmpeg, ['-hide_banner', '-encoders'], {encoding: 'utf8'})
     log('VideoToolbox H.264 encoder listed:', encoders.includes('h264_videotoolbox'))
@@ -118,6 +121,19 @@ export async function batch(
       const label = !remote ? localPreset : (opts?.optimize ?? choice.label)
       const itemTag = `[${index + 1}/${urls.length}]`
       const itemContext = `${itemTag} ${url}`
+      let lastParallelBucket = -1
+      let lastParallelPhase = ''
+      const reportParallelProgress = (phase: string, pct: number, detail?: string) => {
+        if (!parallel) return
+        const bucket = Math.floor(pct / 25)
+        if (phase === lastParallelPhase && bucket <= lastParallelBucket) return
+        if (bucket === 0 && lastParallelPhase === phase) return
+        lastParallelPhase = phase
+        lastParallelBucket = bucket
+        if (bucket > 0 && bucket < 4) {
+          error(`${itemTag} ${phase} ${bucket * 25}%${detail ? ` (${detail})` : ''}`)
+        }
+      }
       error(`${itemTag} ${label}${remote && opts?.playlist ? ' · playlist' : ''}${parallel ? ` · ${url}` : ''}`)
       try {
         const ytdlp = remote ? await getYtDlp() : ''
@@ -139,11 +155,18 @@ export async function batch(
               {
                 onProgress: p => {
                   if (p.totalBytes) {
-                    writeInline(`Downloading ${Math.round((100 * p.downloadedBytes) / p.totalBytes)}%`)
+                    const pct = Math.round((100 * p.downloadedBytes) / p.totalBytes)
+                    writeInline(`Downloading ${pct}%`)
+                    reportParallelProgress('Downloading', pct)
                   }
                 },
                 onProcessing: p => {
-                  if (p) writeInline(`${Math.round(p.fraction * 100)}% ${conversionLabel(p)}`)
+                  if (p) {
+                    const pct = Math.round(p.fraction * 100)
+                    const conv = conversionLabel(p)
+                    writeInline(`${pct}% ${conv}`)
+                    reportParallelProgress('Processing', pct, conv)
+                  }
                 },
               },
               controller.signal,
@@ -159,9 +182,16 @@ export async function batch(
           const itemOptSettings: OptimizeOptions = remote
             ? {...optSettings, start: undefined, end: undefined, subs: Boolean(opts?.subs)}
             : {...optSettings, start: opts?.start, end: opts?.end, subs: Boolean(opts?.subs)}
-          const result = await _optimize(file, ffmpegLocation, localPreset, itemOptSettings, controller.signal, p =>
-            writeInline(p ? `${Math.round(p.fraction * 100)}% ${conversionLabel(p)}` : 'Optimizing…'),
-          )
+          const result = await _optimize(file, ffmpegLocation, localPreset, itemOptSettings, controller.signal, p => {
+            if (p) {
+              const pct = Math.round(p.fraction * 100)
+              const conv = conversionLabel(p)
+              writeInline(`${pct}% ${conv}`)
+              reportParallelProgress('Optimizing', pct, conv)
+            } else {
+              writeInline('Optimizing…')
+            }
+          })
           finishInline()
           if (remote && opts?.keepOriginal === false && result.filepath !== file) {
             await _rm(file, {force: true}).catch(() => {})

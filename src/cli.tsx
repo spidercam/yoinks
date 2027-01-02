@@ -2,10 +2,8 @@ import {execFileSync} from 'node:child_process'
 import {createRequire} from 'node:module'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
-import {render} from 'ink'
-import {App, type Outcome} from './app.js'
+import type {Outcome} from './app.js'
 import {parseArgs} from './lib/args.js'
-import {captureFrames} from './lib/click-map.js'
 import {readClipboard} from './lib/clipboard.js'
 import {batch, doctor} from './lib/commands.js'
 import {preferences} from './lib/options.js'
@@ -159,22 +157,31 @@ async function run() {
     }
   }
 
+  const [{render}, {createElement}, {App}, {captureFrames}] = await Promise.all([
+    import('ink'),
+    import('react'),
+    import('./app.js'),
+    import('./lib/click-map.js'),
+  ])
+
   let outcome: Outcome = {}
   const {waitUntilExit} = render(
-    <App
-      options={options}
-      optimizeOptions={optimizeOptions}
-      defaultPreset={args.preset ?? options.preset}
-      autoOptimize={Boolean(activeOptimize)}
-      subs={args.subs}
-      start={args.start}
-      end={args.end}
-      keepOriginal={args.keepOriginal}
-      initialUrl={initialUrl}
-      clipboardUrl={clipboardUrl}
-      initialThemeMode={initialThemeMode}
-      onOutcome={result => (outcome = result)}
-    />,
+    createElement(App, {
+      options,
+      optimizeOptions,
+      defaultPreset: args.preset ?? options.preset,
+      autoOptimize: Boolean(activeOptimize),
+      subs: args.subs,
+      start: args.start,
+      end: args.end,
+      keepOriginal: args.keepOriginal,
+      initialUrl,
+      clipboardUrl,
+      initialThemeMode,
+      onOutcome: (result: Outcome) => {
+        outcome = result
+      },
+    }),
     // keep a copy of every frame so clicks can be hit-tested against it
     {stdout: captureFrames(process.stdout)},
   )
