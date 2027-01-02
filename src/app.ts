@@ -11,25 +11,38 @@ import {SelectListView} from './components/select-list.js'
 import {type ShortcutHint, ShortcutsView} from './components/shortcuts.js'
 import {chunk, paletteFor, styled, themeBackground} from './components/style.js'
 import {TextInputView} from './components/text-input.js'
-import {AUDIO_FORMATS, type AudioFormat, FILENAME_STYLES} from './lib/args.js'
+import {AUDIO_FORMATS, type AudioFormat, FILENAME_STYLES, isValidProxyUrl} from './lib/args.js'
 import {openFile, readClipboardAsync, revealFile, writeClipboard} from './lib/clipboard.js'
 import {conversionLabel} from './lib/commands.js'
 import {formatBytes, formatDuration, formatEta, formatSpeed, shortenPath, truncate, wrapText} from './lib/format.js'
 import {addHistoryEntry, addToHistory, type HistoryEntry, loadHistoryEntries} from './lib/history.js'
 import {localFile} from './lib/local.js'
-import {exportGif, extractAudio, type OptimizeOptions, optimize, type Preset, presets} from './lib/optimize.js'
-import {directChoice, type ResolvedPreferences, savePreferences} from './lib/options.js'
+import {sendNotification} from './lib/notify.js'
+import {
+  exportGif,
+  extractAudio,
+  extractFrame,
+  type OptimizeOptions,
+  optimize,
+  type Preset,
+  presets,
+} from './lib/optimize.js'
+import {DEFAULT_ARCHIVE_FILE, directChoice, type ResolvedPreferences, savePreferences} from './lib/options.js'
 import {detectPlatform, isProbablyUrl, type Platform} from './lib/platforms.js'
 import {type Conversion, formatTimestamp, parseTimestamp} from './lib/quicktime.js'
 import {loadThumbnail} from './lib/thumbnail.js'
+import {downloadTranscript, TRANSCRIPT_FORMATS, type TranscriptFormat} from './lib/transcript.js'
 import {
   availableSubLanguages,
   buildChoices,
   type DownloadChoice,
   type DownloadProgress,
   download,
+  downloadAll,
+  downloadThumbnail,
   ensureYtDlp,
   findFfmpeg,
+  isAuthOrBotError,
   isPlaylistUrl,
   type PlaylistEntry,
   type PlaylistInfo,
@@ -49,11 +62,22 @@ function columnsFor(text: string) {
   return {label: label!, meta: details.join(' · ')}
 }
 
-type ExportTarget = Preset | 'gif' | 'audio'
-function buildPresetItems(audioFmt: AudioFormat): Array<{value: ExportTarget; label: string; meta: string}> {
+const GIF_STEPS = [
+  {width: 480, fps: 15},
+  {width: 720, fps: 20},
+  {width: 1080, fps: 24},
+  {width: 360, fps: 10},
+]
+type ExportTarget = Preset | 'gif' | 'audio' | 'frame'
+function buildPresetItems(
+  audioFmt: AudioFormat,
+  local: boolean,
+  gifLabel: string,
+): Array<{value: ExportTarget; label: string; meta: string}> {
   return [
     ...(Object.keys(presets) as Preset[]).map(value => ({value, ...columnsFor(presets[value].label)})),
-    {value: 'gif', label: 'GIF', meta: 'animated loop · 15fps'},
+    {value: 'gif', label: 'GIF', meta: gifLabel},
+    ...(local ? [{value: 'frame' as const, label: 'Grab frame (PNG)', meta: 'at trim start'}] : []),
     {value: 'audio', label: `Audio (${audioFmt.toUpperCase()})`, meta: 'extract audio track'},
   ]
 }
@@ -157,6 +181,9 @@ type QueueItem = {
 
 type SettingKey =
   | 'output'
+  | 'archive'
+  | 'notify'
+  | 'proxy'
   | 'cookies'
   | 'format'
   | 'audioFormat'
@@ -183,7 +210,7 @@ type Phase =
   | {name: 'chapters'}
   | {name: 'playlist'; playlist: PlaylistInfo; selected: Set<number>; cursor: number}
   | {name: 'queue'; items: QueueItem[]; cursor: number; finished: boolean; cancelled?: boolean; notice?: string}
-  | {name: 'settings'; editingOutput?: boolean; outputDraft?: string; notice?: string}
+  | {name: 'settings'; editing?: 'output' | 'proxy'; draft?: string; notice?: string}
   | {name: 'history'; query: string; notice?: string}
   | {name: 'preset'}
   | {
@@ -195,7 +222,7 @@ type Phase =
       refreshing?: boolean
     }
   | {name: 'done'; stats: string; filepath: string; summary?: string; notice?: string}
-  | {name: 'error'; message: string}
+  | {name: 'error'; message: string; retry?: () => void}
 
 const HINTS: Record<Phase['name'], Array<[string, string]>> = {
   input: [
@@ -290,6 +317,9 @@ export type AppProps = {
   start?: number
   end?: number
   keepOriginal?: boolean
+  splitChapters?: boolean
+  gifWidth?: number
+  gifFps?: number
   concurrency?: number
   initialUrl?: string
   clipboardUrl?: string
@@ -303,6 +333,12 @@ export type AppServices = {
   ensureYtDlp: typeof ensureYtDlp
   probe: typeof probe
   probePlaylist: typeof probePlaylist
+  downloadAll: typeof downloadAll
+  extractFrame: typeof extractFrame
+  downloadTranscript: typeof downloadTranscript
+  downloadThumbnail: typeof downloadThumbnail
+  sendNotification: typeof sendNotification
+  findFfmpeg: typeof findFfmpeg
   download: typeof download
   optimize: typeof optimize
   exportGif: typeof exportGif
@@ -326,6 +362,12 @@ export function runApp(
     ensureYtDlp,
     probe,
     probePlaylist,
+    downloadAll,
+    extractFrame,
+    downloadTranscript,
+    downloadThumbnail,
+    sendNotification,
+    findFfmpeg,
     download,
     optimize,
     exportGif,
@@ -367,6 +409,21 @@ export function runApp(
     let optHeight = props.optimizeOptions.height
     let optMaxSize: number | undefined = props.optimizeOptions.maxSize
 
+    let optFps = props.optimizeOptions.fps
+    let muted = Boolean(props.optimizeOptions.mute)
+    const initialGif = {width: props.gifWidth ?? 480, fps: props.gifFps ?? 15}
+    let gif = initialGif
+    const gifLabel = () => `${gif.width}px · ${gif.fps}fps`
+    let transcript: TranscriptFormat = 'txt'
+    let retryCookie: string | undefined
+    let split = Boolean(props.splitChapters)
+    const notify = (body: string) => {
+      if (activeOptions.notify) services.sendNotification({title: 'snag', body})
+    }
+    const downloadFiles: typeof downloadAll = async (opts, handlers, signal) =>
+      opts.archive || opts.splitChapters
+        ? services.downloadAll(opts, handlers, signal)
+        : [await services.download(opts, handlers, signal)]
     let ytdlpPath = ''
     let infoJson: string | undefined
     let abortController: AbortController | undefined
@@ -393,7 +450,7 @@ export function runApp(
     // Warm up ffmpeg discovery in the background so downloads/optimizes never stall on it.
     let ffmpegWarmup: Promise<string | undefined> | undefined
     const getFfmpeg = () => {
-      ffmpegWarmup ??= findFfmpeg()
+      ffmpegWarmup ??= services.findFfmpeg()
       return ffmpegWarmup
     }
 
@@ -407,7 +464,7 @@ export function runApp(
     const presetDefaultIndex = () =>
       Math.max(
         0,
-        buildPresetItems(audioFormat).findIndex(
+        buildPresetItems(audioFormat, !isProbablyUrl(url), gifLabel()).findIndex(
           item => item.value === (props.defaultPreset ?? activeOptions.preset ?? 'balanced'),
         ),
       )
@@ -584,6 +641,8 @@ export function runApp(
       info = undefined
       thumbnail = undefined
       choices = []
+      retryCookie = undefined
+      split = Boolean(props.splitChapters)
       sparkline.reset()
       setPhase({name: 'input'})
     }
@@ -593,6 +652,9 @@ export function runApp(
       optHevc = Boolean(props.optimizeOptions.hevc)
       optHeight = props.optimizeOptions.height
       optMaxSize = props.optimizeOptions.maxSize
+      optFps = props.optimizeOptions.fps
+      muted = Boolean(props.optimizeOptions.mute)
+      gif = initialGif
       resetToInput()
     }
 
@@ -616,7 +678,7 @@ export function runApp(
       } else if (phase.name === 'chapters') {
         setPhase({name: 'picking'})
       } else if (phase.name === 'settings') {
-        if (phase.editingOutput) {
+        if (phase.editing) {
           setPhase({name: 'settings'})
         } else {
           setPhase({name: 'input'})
@@ -714,11 +776,16 @@ export function runApp(
     }
 
     const handleSettingAction = (key: SettingKey) => {
-      if (key === 'output') {
-        setPhase({name: 'settings', editingOutput: true, outputDraft: activeOptions.output})
+      if (key === 'output' || key === 'proxy') {
+        setPhase({name: 'settings', editing: key, draft: activeOptions[key] ?? ''})
         return
       }
-      if (key === 'cookies') {
+      if (key === 'archive') {
+        if (activeOptions.archive) delete activeOptions.archive
+        else activeOptions.archive = DEFAULT_ARCHIVE_FILE
+      } else if (key === 'notify') {
+        activeOptions.notify = !activeOptions.notify
+      } else if (key === 'cookies') {
         const next = nextInCycle(COOKIE_STEPS, activeOptions.cookies)
         activeOptions = {...activeOptions, cookies: next}
         if (next === undefined) delete activeOptions.cookies
@@ -759,7 +826,7 @@ export function runApp(
     }
 
     const handleDoneAction = (action: 'open' | 'reveal' | 'copy' | 'optimize') => {
-      if (phase.name !== 'done') return
+      if (phase.name !== 'done' || !phase.filepath) return
       if (action === 'open') {
         const ok = openFile(phase.filepath)
         setPhase({...phase, notice: ok ? 'opened file' : 'could not open file'})
@@ -825,14 +892,17 @@ export function runApp(
               item.meta = 'starting…'
               repaintQueue()
               try {
-                const filepath = await services.download(
+                const files = await downloadFiles(
                   {
                     ytdlp,
                     ffmpegLocation,
                     url: item.url,
+                    splitChapters: props.splitChapters,
                     choice,
                     outDir: activeOptions.output,
-                    cookies: activeOptions.cookies,
+                    cookies: retryCookie ?? activeOptions.cookies,
+                    proxy: activeOptions.proxy,
+                    archive: activeOptions.archive,
                     subs: jobFlags.subs,
                     sponsorBlock: jobFlags.sponsorBlock,
                     embedMeta: jobFlags.embedMeta,
@@ -863,10 +933,17 @@ export function runApp(
                 )
                 item.status = 'done'
                 item.percent = 1
+                const filepath = files[0]
                 item.filepath = filepath
-                item.meta = path.basename(filepath)
-                outcome = {filepath}
-                recordHistory(item.url, filepath)
+                item.meta = filepath
+                  ? files.length > 1
+                    ? `Saved ${files.length} chapters`
+                    : path.basename(filepath)
+                  : 'archive · skipped'
+                if (filepath) {
+                  outcome = {filepath}
+                  recordHistory(item.url, filepath)
+                }
               } catch (err) {
                 if (controller.signal.aborted) return
                 item.status = 'error'
@@ -884,6 +961,8 @@ export function runApp(
           }
           if (phase.name === 'queue') {
             phase = {...phase, finished: true}
+            if (!controller.signal.aborted)
+              notify(`Queue finished · ${items.filter(i => i.status === 'error').length} failed`)
             renderPhase()
           }
         } catch (err) {
@@ -968,7 +1047,10 @@ export function runApp(
           phase = {name: 'probing', status: 'fetching playlist…'}
           updateShortcuts()
           const playlist = await services
-            .probePlaylist(ytdlp, targetUrl, controller.signal, {cookies: activeOptions.cookies})
+            .probePlaylist(ytdlp, targetUrl, controller.signal, {
+              cookies: retryCookie ?? activeOptions.cookies,
+              proxy: activeOptions.proxy,
+            })
             .catch(() => undefined)
           if (controller.signal.aborted) return
           if (playlist && playlist.entries.length > 1) {
@@ -980,7 +1062,10 @@ export function runApp(
 
         phase = {name: 'probing', status: 'fetching video info…'}
         updateShortcuts()
-        const probed = await services.probe(ytdlp, targetUrl, controller.signal, {cookies: activeOptions.cookies})
+        const probed = await services.probe(ytdlp, targetUrl, controller.signal, {
+          cookies: retryCookie ?? activeOptions.cookies,
+          proxy: activeOptions.proxy,
+        })
         if (controller.signal.aborted) return
         infoJson = probed.infoJson
         info = probed.info
@@ -994,11 +1079,15 @@ export function runApp(
     }
 
     const handlePick = (index: number) => {
-      if (index === choices.length) {
+      if (index === choices.length || index === choices.length + 1) {
+        startJob(directChoice(activeOptions), undefined, index === choices.length ? 'transcript' : 'thumbnail')
+        return
+      }
+      if (index === choices.length + 2) {
         startJob(directChoice({...activeOptions, height: 0, format: 'original'}), undefined, 'gif')
         return
       }
-      if (index === choices.length + 1) {
+      if (index === choices.length + 3) {
         showPresets()
         return
       }
@@ -1007,8 +1096,8 @@ export function runApp(
     }
 
     const handlePreset = (target: ExportTarget) => {
-      if (target === 'gif') {
-        startJob(directChoice({...activeOptions, height: 0, format: 'original'}), undefined, 'gif')
+      if (target === 'gif' || target === 'frame') {
+        startJob(directChoice({...activeOptions, height: 0, format: 'original'}), undefined, target)
       } else if (target === 'audio') {
         startJob(directChoice({...activeOptions, height: 0, format: 'audio', audioFormat}), undefined, 'audio')
       } else {
@@ -1039,20 +1128,30 @@ export function runApp(
       }
     }
 
-    const startJob = (choice: DownloadChoice, compression?: Preset, exportMode?: 'gif' | 'audio') => {
+    const startJob = (
+      choice: DownloadChoice,
+      compression?: Preset,
+      exportMode?: 'gif' | 'audio' | 'frame' | 'transcript' | 'thumbnail',
+    ) => {
       const controller = new AbortController()
       abortController = controller
       sparkline.reset()
       const started = performance.now()
       const remote = isProbablyUrl(url)
       const label =
-        exportMode === 'gif'
-          ? 'GIF · animated loop'
-          : exportMode === 'audio'
-            ? `Audio · ${audioFormat.toUpperCase()}`
-            : compression
-              ? presets[compression].label
-              : choice.label
+        exportMode === 'frame'
+          ? 'Grab frame (PNG)'
+          : exportMode === 'transcript'
+            ? 'Export transcript'
+            : exportMode === 'thumbnail'
+              ? 'Download thumbnail'
+              : exportMode === 'gif'
+                ? 'GIF · animated loop'
+                : exportMode === 'audio'
+                  ? `Audio · ${audioFormat.toUpperCase()}`
+                  : compression
+                    ? presets[compression].label
+                    : choice.label
       setPhase({
         name: 'downloading',
         processing: !remote,
@@ -1075,16 +1174,24 @@ export function runApp(
         try {
           const ffmpegLocation = await getFfmpeg()
           controller.signal.throwIfAborted()
-          if ((compression || exportMode) && !ffmpegLocation) throw new Error('Missing FFmpeg')
+          if (
+            (compression || exportMode === 'gif' || exportMode === 'frame' || exportMode === 'audio') &&
+            !ffmpegLocation
+          )
+            throw new Error('Missing FFmpeg')
           let filepath = url
+          let summary: string | undefined
           if (remote) {
             const base = {
               ytdlp: ytdlpPath,
               ffmpegLocation,
               url,
               choice,
+              splitChapters: !compression && !exportMode && split && Boolean(info?.chapters?.length),
               outDir: activeOptions.output,
-              cookies: activeOptions.cookies,
+              cookies: retryCookie ?? activeOptions.cookies,
+              proxy: activeOptions.proxy,
+              archive: activeOptions.archive,
               subs: jobFlags.subs,
               sponsorBlock: jobFlags.sponsorBlock,
               embedMeta: jobFlags.embedMeta,
@@ -1094,62 +1201,93 @@ export function runApp(
               start: jobFlags.start,
               end: jobFlags.end,
             }
-            try {
-              filepath = await services.download({...base, infoJson}, handlers, controller.signal)
-            } catch (error) {
-              if (controller.signal.aborted) throw error
-              if (phase.name === 'downloading') {
-                phase = {...phase, progress: undefined, refreshing: true}
-                paintDownloadingInPlace()
+            let files: string[]
+            if (exportMode === 'transcript')
+              files = await services.downloadTranscript(
+                {...base, format: transcript, langs: typeof jobFlags.subs === 'string' ? jobFlags.subs : undefined},
+                controller.signal,
+              )
+            else if (exportMode === 'thumbnail') files = [await services.downloadThumbnail(base, controller.signal)]
+            else {
+              try {
+                files = await downloadFiles({...base, infoJson}, handlers, controller.signal)
+              } catch (error) {
+                if (controller.signal.aborted || !infoJson) throw error
+                if (phase.name === 'downloading') {
+                  phase = {...phase, progress: undefined, refreshing: true}
+                  paintDownloadingInPlace()
+                }
+                files = await downloadFiles(base, handlers, controller.signal)
               }
-              filepath = await services.download(base, handlers, controller.signal)
             }
+            controller.signal.throwIfAborted()
+            if (!files[0]) {
+              if (exportMode === 'transcript') throw new Error('No transcript available')
+              const stats = 'Already in download archive · skipped'
+              outcome = {}
+              setPhase({name: 'done', stats, filepath: ''})
+              notify(stats)
+              return
+            }
+            filepath = files[0]
+            if (base.splitChapters) summary = `Saved ${files.length} chapters`
+            else if (files.length > 1) summary = `Saved ${files.length} files`
           }
           const result =
-            exportMode === 'gif' && ffmpegLocation
-              ? await services.exportGif(
+            exportMode === 'frame' && ffmpegLocation
+              ? await services.extractFrame(
                   filepath,
                   ffmpegLocation,
-                  {
-                    output: activeOptions.output,
-                    start: remote ? undefined : jobFlags.start,
-                    end: remote ? undefined : jobFlags.end,
-                  },
+                  {output: activeOptions.output, start: jobFlags.start},
                   controller.signal,
-                  handlers.onProcessing,
                 )
-              : exportMode === 'audio' && !remote && ffmpegLocation
-                ? await services.extractAudio(
+              : exportMode === 'gif' && ffmpegLocation
+                ? await services.exportGif(
                     filepath,
                     ffmpegLocation,
                     {
                       output: activeOptions.output,
-                      format: audioFormat,
-                      start: jobFlags.start,
-                      end: jobFlags.end,
+                      ...gif,
+                      start: remote ? undefined : jobFlags.start,
+                      end: remote ? undefined : jobFlags.end,
                     },
                     controller.signal,
                     handlers.onProcessing,
                   )
-                : compression && ffmpegLocation
-                  ? await services.optimize(
+                : exportMode === 'audio' && !remote && ffmpegLocation
+                  ? await services.extractAudio(
                       filepath,
                       ffmpegLocation,
-                      compression,
                       {
-                        ...props.optimizeOptions,
                         output: activeOptions.output,
-                        hevc: optHevc,
-                        height: optHeight,
-                        maxSize: optMaxSize,
-                        start: remote ? undefined : jobFlags.start,
-                        end: remote ? undefined : jobFlags.end,
-                        subs: Boolean(jobFlags.subs),
+                        format: audioFormat,
+                        start: jobFlags.start,
+                        end: jobFlags.end,
                       },
                       controller.signal,
                       handlers.onProcessing,
                     )
-                  : {filepath}
+                  : compression && ffmpegLocation
+                    ? await services.optimize(
+                        filepath,
+                        ffmpegLocation,
+                        compression,
+                        {
+                          ...props.optimizeOptions,
+                          output: activeOptions.output,
+                          hevc: optHevc,
+                          fps: optFps,
+                          mute: muted,
+                          height: optHeight,
+                          maxSize: optMaxSize,
+                          start: remote ? undefined : jobFlags.start,
+                          end: remote ? undefined : jobFlags.end,
+                          subs: Boolean(jobFlags.subs),
+                        },
+                        controller.signal,
+                        handlers.onProcessing,
+                      )
+                    : {filepath, summary}
           controller.signal.throwIfAborted()
           if (
             remote &&
@@ -1170,18 +1308,55 @@ export function runApp(
           const stats = [stat && (formatBytes(stat.size) || '0 B'), `${elapsed}s elapsed`].filter(Boolean).join(' · ')
           outcome = result
           setPhase({name: 'done', stats, ...result})
+          notify(result.summary ?? path.basename(result.filepath))
         } catch (error) {
           if (pendingProgressTimer) {
             clearTimeout(pendingProgressTimer)
             pendingProgressTimer = undefined
           }
           if (controller.signal.aborted) return
-          setPhase({name: 'error', message: error instanceof Error ? error.message : String(error)})
+          setPhase({
+            name: 'error',
+            retry: () => startJob(choice, compression, exportMode),
+            message: error instanceof Error ? error.message : String(error),
+          })
         }
       })()
     }
 
+    const retryBrowser = () => nextInCycle(COOKIE_STEPS, retryCookie ?? activeOptions.cookies) ?? 'safari'
+    const canRetry = () => phase.name === 'error' && isProbablyUrl(url) && isAuthOrBotError(phase.message)
+    const retryCookies = () => {
+      if (phase.name !== 'error') return
+      retryCookie = retryBrowser()
+      if (phase.retry) {
+        infoJson = undefined
+        phase.retry()
+      } else void startProbe(url)
+    }
+    const cycleFps = () => {
+      optFps = nextInCycle([undefined, 30, 24, 60], optFps)
+      renderPhase()
+    }
+    const toggleMute = () => {
+      muted = !muted
+      renderPhase()
+    }
+    const cycleGif = () => {
+      const i = GIF_STEPS.findIndex(step => step.width === gif.width && step.fps === gif.fps)
+      gif = GIF_STEPS[(i + 1) % GIF_STEPS.length]!
+      renderPhase()
+    }
+    const cycleTranscript = () => {
+      transcript = nextInCycle(TRANSCRIPT_FORMATS, transcript)
+      renderPhase()
+    }
+    const toggleSplit = () => {
+      split = !split
+      renderPhase()
+    }
     const hintAction = (key: string): (() => void) | undefined => {
+      if (key === 'k' && canRetry()) return retryCookies
       if (key === '^c') return finish
       if (key === '^t') return cycleTheme
       if (key === '^p' && phase.name === 'input') return openSettings
@@ -1225,6 +1400,8 @@ export function runApp(
 
     const updateShortcuts = () => {
       let raw: Array<[string, string]> = [...HINTS[phase.name], ['^t', `theme:${theme.mode}`]]
+      if (canRetry()) raw.unshift(['k', `retry with ${retryBrowser()} cookies`])
+      if (phase.name === 'done' && !phase.filepath) raw = raw.filter(([key]) => key.startsWith('^'))
       if (phase.name === 'input' && historyEntries.length > 0) {
         raw = [raw[0]!, ['^r', 'recent'], ['↑', 'history'], ...raw.slice(1)]
       } else if (phase.name === 'picking' && info?.chapters?.length) {
@@ -1307,7 +1484,9 @@ export function runApp(
       const {columns, boxWidth, contentWidth} = getDims()
 
       const palette = paletteFor(theme)
-      const compact = renderer.height < 21
+      const compact =
+        renderer.height < 21 ||
+        ((phase.name === 'preset' || phase.name === 'picking') && columns < 68 && renderer.height < 28)
       logoGap.visible = !compact
       headerGap.visible = !compact
       footerGap.height = compact ? 1 : 2
@@ -1430,10 +1609,15 @@ export function runApp(
               : undefined,
           },
         ]
+        pills.push(
+          {id: 'fps', label: `[f] ${optFps ? `${optFps}fps` : 'Source'}`, active: !!optFps, onClick: cycleFps},
+          {id: 'mute', label: muted ? '[m] Muted' : '[m] Audio', active: muted, onClick: toggleMute},
+          {id: 'gif', label: `[g] GIF ${gifLabel()}`, active: gif !== initialGif, onClick: cycleGif},
+        )
         phaseBox.add(createPillRow(renderer, {id: 'preset-pills', width: contentWidth, theme, pills}))
         phaseBox.add(makeGap(renderer, 'preset-gap', 1))
 
-        const currentPresetItems = buildPresetItems(audioFormat)
+        const currentPresetItems = buildPresetItems(audioFormat, !isProbablyUrl(url), gifLabel())
         const panelWidth = Math.min(44, boxWidth)
         const panel = createPanel(renderer, {
           id: 'preset-panel',
@@ -1463,7 +1647,13 @@ export function runApp(
         const stacked = columns < 68
         const panelWidth = stacked ? contentWidth : 38
         const leftWidth = stacked ? contentWidth : contentWidth - 41
-        const downloadItems = [...choices.map(choiceLabel), '▶ Export as GIF · 15fps', '▶ Download & optimize…']
+        const downloadItems = [
+          ...choices.map(choiceLabel),
+          `Export transcript · ${transcript}`,
+          'Download thumbnail',
+          `▶ Export as GIF · ${gif.fps}fps`,
+          '▶ Download & optimize…',
+        ]
 
         const trimActive = jobFlags.start !== undefined || jobFlags.end !== undefined
         const subsLabel =
@@ -1496,13 +1686,22 @@ export function runApp(
           },
         ]
         if (info?.chapters?.length) {
-          pickPills.push({
-            id: 'chapters',
-            label: `[c] ${info.chapters.length} chapters`,
-            active: false,
-            onClick: openChapters,
-          })
+          pickPills.push(
+            {id: 'split', label: '[p] Split chapters', active: split, onClick: toggleSplit},
+            {
+              id: 'chapters',
+              label: `[c] ${info.chapters.length} chapters`,
+              active: false,
+              onClick: openChapters,
+            },
+          )
         }
+        pickPills.push({
+          id: 'transcript',
+          label: `[x] Transcript ${transcript}`,
+          active: transcript !== 'txt',
+          onClick: cycleTranscript,
+        })
         phaseBox.add(createPillRow(renderer, {id: 'picking-pills', width: contentWidth, theme, pills: pickPills}))
         phaseBox.add(makeGap(renderer, 'picking-pills-gap', 1))
 
@@ -1822,19 +2021,28 @@ export function runApp(
       } else if (phase.name === 'settings') {
         const current = phase
         const panelWidth = Math.min(54, contentWidth)
-        if (current.editingOutput) {
+        if (current.editing) {
+          const proxy = current.editing === 'proxy'
           const inputView = new TextInputView(renderer, {
             id: 'settings-output-input',
-            value: current.outputDraft ?? activeOptions.output,
-            placeholder: path.join(os.homedir(), 'Downloads'),
+            value: current.draft ?? activeOptions.output,
+            placeholder: proxy ? 'Proxy URL (blank to clear)' : path.join(os.homedir(), 'Downloads'),
             width: panelWidth - 6,
             theme,
             onChange: next => {
-              if (phase.name === 'settings') phase.outputDraft = next
+              if (phase.name === 'settings') phase.draft = next
             },
             onSubmit: val => {
               const trimmed = val.trim()
-              if (trimmed) {
+              if (proxy) {
+                if (trimmed && !isValidProxyUrl(trimmed)) {
+                  setPhase({name: 'settings', notice: 'Invalid proxy URL'})
+                  return
+                }
+                if (trimmed) activeOptions.proxy = trimmed
+                else delete activeOptions.proxy
+                persistSettings()
+              } else if (trimmed) {
                 const expanded = trimmed.startsWith('~') ? path.join(os.homedir(), trimmed.slice(1)) : trimmed
                 activeOptions = {...activeOptions, output: path.resolve(expanded)}
                 persistSettings('updated output folder')
@@ -1847,7 +2055,7 @@ export function runApp(
           phaseBox.add(
             createFramedInput(renderer, {
               id: 'settings-output-frame',
-              title: 'Output directory',
+              title: proxy ? 'Proxy (blank to clear)' : 'Output directory',
               width: panelWidth,
               theme,
               child: inputView.node,
@@ -1880,6 +2088,14 @@ export function runApp(
               meta: FILENAME_STYLE_LABELS[activeOptions.filenameStyle ?? 'title'],
             },
             {value: 'theme', label: 'Theme', meta: themeMode},
+            {
+              value: 'archive',
+              label: 'Download archive',
+              meta:
+                activeOptions.archive === DEFAULT_ARCHIVE_FILE ? 'default' : activeOptions.archive ? 'custom' : 'off',
+            },
+            {value: 'notify', label: 'Notifications', meta: activeOptions.notify ? 'on' : 'off'},
+            {value: 'proxy', label: 'Proxy', meta: activeOptions.proxy?.replace(/\/\/.*@/, '//') ?? 'off'},
           ]
           const select = new SelectListView<SettingKey>(renderer, {
             id: 'settings-select',
@@ -2076,8 +2292,8 @@ export function runApp(
             id: 'done-title',
             height: 1,
             content: styled(
-              chunk('✓ snagged! ', {fg: palette.success, bold: true}),
-              chunk('find your file in:', {fg: paletteFor(theme).primary}),
+              chunk(phase.filepath ? '✓ snagged! ' : '✓ skipped', {fg: palette.success, bold: true}),
+              chunk(phase.filepath ? 'find your file in:' : '', {fg: paletteFor(theme).primary}),
             ),
           }),
         )
@@ -2097,18 +2313,19 @@ export function runApp(
             }),
           )
         }
-        phaseBox.add(
-          new TextRenderable(renderer, {
-            id: 'done-path',
-            height: 1,
-            content: styled(
-              chunk(shortenPath(phase.filepath, os.homedir(), Math.min(60, contentWidth)), {
-                fg: paletteFor(theme).gray,
-                dim: theme.dimSecondary,
-              }),
-            ),
-          }),
-        )
+        if (phase.filepath)
+          phaseBox.add(
+            new TextRenderable(renderer, {
+              id: 'done-path',
+              height: 1,
+              content: styled(
+                chunk(shortenPath(phase.filepath, os.homedir(), Math.min(60, contentWidth)), {
+                  fg: paletteFor(theme).gray,
+                  dim: theme.dimSecondary,
+                }),
+              ),
+            }),
+          )
         if (phase.notice) {
           phaseBox.add(
             new TextRenderable(renderer, {
@@ -2171,6 +2388,18 @@ export function runApp(
     }
 
     const onKeyPress = (key: KeyEvent) => {
+      if (!key.ctrl && !key.meta) {
+        if (key.name === 'k' && canRetry()) return retryCookies()
+        if (phase.name === 'preset') {
+          if (key.name === 'f') return cycleFps()
+          if (key.name === 'm') return toggleMute()
+          if (key.name === 'g') return cycleGif()
+        }
+        if (phase.name === 'picking') {
+          if (key.name === 'p' && info?.chapters?.length) return toggleSplit()
+          if (key.name === 'x') return cycleTranscript()
+        }
+      }
       if (key.ctrl && key.name === 'c') {
         finish()
         return
@@ -2272,7 +2501,7 @@ export function runApp(
         return
       }
       if (phase.name === 'settings') {
-        if (phase.editingOutput) {
+        if (phase.editing) {
           activeInput?.handleKey(key)
           return
         }
@@ -2378,7 +2607,7 @@ export function runApp(
         phase.name === 'input' ||
         phase.name === 'trim' ||
         phase.name === 'history' ||
-        (phase.name === 'settings' && phase.editingOutput)
+        (phase.name === 'settings' && phase.editing)
       ) {
         activeInput?.handlePaste(event)
       }

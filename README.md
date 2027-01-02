@@ -49,11 +49,18 @@ snag --original "$url"
 snag --cookies chrome "$url"
 snag --playlist "$playlist_url"
 snag --start 0:15 --end 1:30 "$url"
-snag --gif --start 0:10 --end 0:18 "$url"
+snag --gif --start 0:10 --end 0:18 --gif-fps 20 --gif-width 720 "$url"
+snag --transcript "$url"               # clean plain-text .txt transcript
+snag --transcript=srt --subs=en "$url" # SRT subtitles without downloading video
+snag --thumbnail "$url"                # cover thumbnail (or PNG frame from local video)
+snag --split-chapters "$url"
 snag --subs=en --embed-meta --sponsorblock "$url"
-snag --limit-rate 5M --template "%(uploader)s - %(title)s.%(ext)s" "$url"
+snag --proxy http://127.0.0.1:8080 --archive "$playlist_url"
+snag --dry-run --json "$url"           # inspect metadata & formats as JSON
+snag --notify --limit-rate 5M --template "%(uploader)s - %(title)s.%(ext)s" "$url"
 snag --concurrency 3 "$url" "$second_url" "$third_url"
-snag --save --720p --mp4 --cookies safari --theme dark --output "$HOME/Movies"
+snag --save --720p --mp4 --cookies safari --archive --notify --theme dark --output "$HOME/Movies"
+snag --completions zsh > ~/.zsh/completions/_snag
 snag < urls.txt
 ```
 
@@ -63,8 +70,9 @@ completed paths to stdout and reports progress and errors on stderr.
 It continues after individual failures and exits nonzero if any failed.
 
 Use `--save` to persist format, resolution, output directory, browser
-cookies, and compression preset in `~/.config/snag/preferences.json`. Pass `--cookies none` with
-`--save` to clear a saved browser. Saved choices come first in the
+cookies, proxy, download archive, notifications, and compression preset in
+`~/.config/snag/preferences.json`. Pass `--cookies none`, `--proxy none`, or
+`--no-archive` with `--save` to clear saved values. Saved choices come first in the
 interactive picker and apply automatically in batch mode. A resolution
 flag limits known heights, allowing sources with missing height metadata.
 Use `--best` to remove the limit. Original mode keeps source codecs,
@@ -84,9 +92,10 @@ in the format picker. To skip the picker, use these commands.
 
 ```sh
 snag --optimize "My video.mov"
-snag --optimize --720p "My video.mov"
+snag --optimize --720p --fps 30 --mute "My video.mov"
 snag --optimize --hevc "My video.mov"
 snag --max-size 25MB "My video.mov"
+snag --thumbnail --start 0:05 "My video.mov"
 snag --optimize --no-keep-original --preset light "$url"
 snag --optimize --preset maximum one.mp4 two.mov
 ```
@@ -128,12 +137,20 @@ hit enter. `esc` goes back, `^c` quits.
   interactive checklist), or drag a local video file. Press `^p` to edit & save
   preferences, or `^r` to search recent downloads.
 - **Format picker**: press `t` to trim (`start`/`end`), `c` to clip to a video
-  chapter, `s` to cycle subtitles, `a` to cycle audio format (`MP3`/`M4A`/`WAV`/`FLAC`),
-  `b` to toggle SponsorBlock, or `m` to embed metadata & cover art. Choose
-  **Export as GIF** or **Download & optimize…** directly from the list.
+  chapter, `p` to split into per-chapter files, `s` to cycle subtitles, `a` to
+  cycle audio format (`MP3`/`M4A`/`WAV`/`FLAC`), `b` to toggle SponsorBlock, or
+  `m` to embed metadata & cover art. Choose **Export transcript**, **Download
+  thumbnail**, **Export as GIF**, or **Download & optimize…** directly from the
+  list. On auth, age-gate, or bot-check errors, press `k` to retry inline with
+  browser cookies.
 - **Optimize & Export (local or remote)**: press `h` to toggle HEVC, `r` to
   cycle resolution caps, `s` to cycle size caps (including Discord 10 MB and
-  Slack 25 MB), `t` to trim, and `a` to cycle extracted audio formats.
+  Slack 25 MB), `f` to cap frame rate, `m` to mute audio, `g` to cycle GIF
+  quality, `t` to trim, and `a` to cycle extracted audio formats, or pick
+  **Grab frame (PNG)** for local videos.
+- **Preferences (`^p`)**: configure default output, format, resolution, browser
+  cookies, proxy, download archive, desktop notifications, SponsorBlock,
+  metadata embedding, rate limit, filename style, and theme.
 - **Done screen**: press `o` to open the file, `f` to reveal it in Finder/your
   file manager, `c` to copy its path, or `z` to optimize it.
 

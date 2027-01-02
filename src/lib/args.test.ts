@@ -136,3 +136,47 @@ test('parses --gif, --audio-format, and --sponsorblock flags', () => {
   assert.equal(parseArgs(['--no-embed-meta', 'https://youtu.be/abc']).embedMeta, false)
   assert.match(parseArgs(['--limit-rate', 'fast']).error ?? '', /5M or 500K/)
 })
+
+test('parses v0.6 flags: proxy, archive, transcript, thumbnail, split-chapters, json, dry-run, notify, fps, mute, gif controls, completions', () => {
+  const url = 'https://youtu.be/abc'
+  assert.equal(parseArgs(['--proxy', 'http://127.0.0.1:8080', url]).proxy, 'http://127.0.0.1:8080')
+  assert.equal(parseArgs(['--proxy=socks5://localhost:1080', url]).proxy, 'socks5://localhost:1080')
+  assert.equal(parseArgs(['--proxy', 'none', '--save']).proxy, 'none')
+  assert.ok(parseArgs(['--proxy', 'not-a-url', url]).error)
+
+  assert.equal(parseArgs(['--archive', url]).archive, true)
+  assert.equal(parseArgs(['--archive=/tmp/a.txt', url]).archive, '/tmp/a.txt')
+  assert.equal(parseArgs(['--no-archive', url]).archive, false)
+
+  assert.equal(parseArgs(['--transcript', url]).transcript, 'txt')
+  assert.equal(parseArgs(['--transcript=srt', url]).transcript, 'srt')
+  assert.equal(parseArgs(['--transcript=vtt', url]).direct, true)
+  assert.ok(parseArgs(['--transcript=pdf', url]).error)
+
+  assert.equal(parseArgs(['--thumbnail', url]).thumbnail, true)
+  assert.equal(parseArgs(['--split-chapters', url]).splitChapters, true)
+  assert.equal(parseArgs(['--json', url]).json, true)
+  assert.equal(parseArgs(['--dry-run', url]).dryRun, true)
+  assert.equal(parseArgs(['--info', url]).dryRun, true)
+  assert.equal(parseArgs(['--notify', url]).notify, true)
+  assert.equal(parseArgs(['--no-notify', url]).notify, false)
+
+  const opt = parseArgs(['--fps', '30', '--mute', url])
+  assert.equal(opt.fps, 30)
+  assert.equal(opt.mute, true)
+  assert.equal(opt.optimize, 'balanced')
+  assert.ok(parseArgs(['--fps', '240', url]).error)
+
+  const gif = parseArgs(['--gif-fps', '20', '--gif-width=640', url])
+  assert.equal(gif.gif, true)
+  assert.equal(gif.gifFps, 20)
+  assert.equal(gif.gifWidth, 640)
+  assert.ok(parseArgs(['--gif-fps', '60', url]).error)
+  assert.ok(parseArgs(['--gif-width', '32', url]).error)
+
+  const comp = parseArgs(['--completions', 'zsh'])
+  assert.equal(comp.command, 'completions')
+  assert.equal(comp.completions, 'zsh')
+  assert.ok(parseArgs(['--completions', 'zsh', url]).error)
+  assert.ok(parseArgs(['--completions', 'tcsh']).error)
+})

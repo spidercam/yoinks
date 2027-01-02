@@ -26,6 +26,8 @@ export type OptimizeOptions = {
   height: number
   hevc?: boolean
   maxSize?: number
+  fps?: number
+  mute?: boolean
   start?: number
   end?: number
   subs?: boolean
@@ -69,7 +71,8 @@ export async function optimize(
   if (!stat.isFile()) throw new Error(`Expected a video file: ${source}`)
 
   const isTrimmed = options.start !== undefined || options.end !== undefined
-  if (options.maxSize && stat.size <= options.maxSize && !options.height && !options.hevc && !isTrimmed) {
+  const transformsVideo = Boolean(options.height || options.hevc || isTrimmed || options.fps || options.mute)
+  if (options.maxSize && stat.size <= options.maxSize && !transformsVideo) {
     return {
       filepath: source,
       summary: `${formatBytes(stat.size)} · already under ${formatBytes(options.maxSize)} · kept original only`,
@@ -94,9 +97,11 @@ export async function optimize(
 
   const config = presets[preset]
   const hevc = Boolean(options.hevc)
+  const mute = Boolean(options.mute)
   const pixFmt = hevc && isTenBit(streams.video?.pixFmt) ? 'yuv420p10le' : 'yuv420p'
   const height = options.height ? `min(ih,${options.height})` : 'ih'
   const scaleFilter = `scale=-2:'trunc(${height}/2)*2'`
+  const videoFilter = options.fps ? `${scaleFilter},fps=${options.fps}` : scaleFilter
   const keepSubs = Boolean(options.subs && streams.subtitle)
   const subArgs = keepSubs ? ['-map', '0:s?', '-c:s', 'mov_text'] : []
 
@@ -108,7 +113,7 @@ export async function optimize(
       if (!duration || duration <= 0) throw new Error('Cannot target file size without a readable video duration.')
       // Leave 6% headroom for MP4 container overhead and rate-control variance.
       const totalBps = Math.floor((options.maxSize * 8 * 0.94) / duration)
-      let audioKbps = streams.audio ? config.audio : 0
+      let audioKbps = !mute && streams.audio ? config.audio : 0
       if (audioKbps > 0 && audioKbps * 1000 > totalBps * 0.25) {
         audioKbps = Math.max(32, Math.floor((totalBps * 0.2) / 1000))
       }
@@ -116,94 +121,137 @@ export async function optimize(
       if (videoBps < 32_000) {
         throw new Error(`Target size ${formatBytes(options.maxSize)} is too small for this video duration.`)
       }
-      const encode = async (targetVideoBps: number) => {
-        const maxrate = Math.round(targetVideoBps * 1.5)
-        const bufsize = targetVideoBps * 2
-        const nullOut = process.platform === 'win32' ? 'NUL' : '/dev/null'
-        const passLog = path.join(staging, 'ffmpeg2pass')
-        const escapedPassLog = escapeX265ParamValue(`${passLog}.log`)
-        const codec = hevc ? 'libx265' : 'libx264'
-        const baseVideo = [
+      let encodedWithHardware = false
+      if (process.platform === 'darwin') {
+        const hwMaxrate = Math.round(videoBps * 1.5)
+        const hwBufsize = videoBps * 2
+        const hwArgs = [
           '-map',
           '0:V:0',
           '-c:v',
-          codec,
+          hevc ? 'hevc_videotoolbox' : 'h264_videotoolbox',
+          '-allow_sw',
+          '0',
           '-b:v',
-          String(targetVideoBps),
+          String(videoBps),
           '-maxrate',
-          String(maxrate),
+          String(hwMaxrate),
           '-bufsize',
-          String(bufsize),
-          '-preset',
-          'medium',
-          '-pix_fmt',
-          pixFmt,
+          String(hwBufsize),
+          ...(hevc && isTenBit(pixFmt) ? ['-profile:v', 'main10', '-pix_fmt', 'p010le'] : ['-pix_fmt', 'yuv420p']),
           '-vf',
-          scaleFilter,
+          videoFilter,
           ...(hevc ? ['-tag:v', 'hvc1'] : []),
-        ]
-        const pass1Args = [
-          ...baseVideo,
-          ...(hevc
-            ? ['-x265-params', `pass=1:stats=${escapedPassLog}:log-level=error`]
-            : ['-pass', '1', '-passlogfile', passLog]),
-          '-an',
-          '-f',
-          'null',
-        ]
-        const pass2Args = [
-          ...baseVideo,
-          ...(hevc
-            ? ['-x265-params', `pass=2:stats=${escapedPassLog}:log-level=error`]
-            : ['-pass', '2', '-passlogfile', passLog]),
-          '-map',
-          '0:a:0?',
-          ...(audioKbps > 0 ? ['-c:a', 'aac', '-b:a', `${audioKbps}k`] : ['-an']),
+          ...(audioKbps > 0 ? ['-map', '0:a:0?', '-c:a', 'aac', '-b:a', `${audioKbps}k`] : ['-an']),
           ...subArgs,
           '-map_chapters',
           '0',
           '-movflags',
           '+faststart',
         ]
-        await runFfmpegPass(ffmpeg, source, nullOut, duration, pass1Args, {
-          signal,
-          inputArgs,
-          onProcessing: p =>
-            onProcessing(
-              p
-                ? {
-                    fraction: p.fraction * 0.5,
-                    speed: p.speed,
-                    eta: Math.round(p.eta + duration / p.speed),
-                  }
-                : undefined,
-            ),
-        })
-        await runFfmpegPass(ffmpeg, source, temp, duration, pass2Args, {
-          signal,
-          inputArgs,
-          onProcessing: p =>
-            onProcessing(
-              p
-                ? {
-                    fraction: 0.5 + p.fraction * 0.5,
-                    speed: p.speed,
-                    eta: p.eta,
-                  }
-                : undefined,
-            ),
-        })
-      }
-      await encode(videoBps)
-      const encoded = await fs.stat(temp)
-      if (encoded.size > options.maxSize) {
-        // Subtract the measured excess from the video budget, keeping audio fixed.
-        const excessBps = Math.ceil(((encoded.size - options.maxSize) * 8) / duration)
-        const retryBps = Math.max(32_000, Math.floor((videoBps - excessBps) * 0.95))
-        if (retryBps < videoBps) {
+        try {
+          await runFfmpegPass(ffmpeg, source, temp, duration, hwArgs, {
+            signal,
+            inputArgs,
+            onProcessing,
+          })
+          const hwStat = await fs.stat(temp)
+          if (hwStat.size <= options.maxSize) {
+            encodedWithHardware = true
+          }
+        } catch {
           signal.throwIfAborted()
-          onProcessing()
-          await encode(retryBps)
+          // Fall back to 2-pass software encoding below.
+        }
+      }
+      if (!encodedWithHardware) {
+        const encode = async (targetVideoBps: number) => {
+          const maxrate = Math.round(targetVideoBps * 1.5)
+          const bufsize = targetVideoBps * 2
+          const nullOut = process.platform === 'win32' ? 'NUL' : '/dev/null'
+          const passLog = path.join(staging, 'ffmpeg2pass')
+          const escapedPassLog = escapeX265ParamValue(`${passLog}.log`)
+          const codec = hevc ? 'libx265' : 'libx264'
+          const baseVideo = [
+            '-map',
+            '0:V:0',
+            '-c:v',
+            codec,
+            '-b:v',
+            String(targetVideoBps),
+            '-maxrate',
+            String(maxrate),
+            '-bufsize',
+            String(bufsize),
+            '-preset',
+            'medium',
+            '-pix_fmt',
+            pixFmt,
+            '-vf',
+            videoFilter,
+            ...(hevc ? ['-tag:v', 'hvc1'] : []),
+          ]
+          const pass1Args = [
+            ...baseVideo,
+            ...(hevc
+              ? ['-x265-params', `pass=1:stats=${escapedPassLog}:log-level=error`]
+              : ['-pass', '1', '-passlogfile', passLog]),
+            '-an',
+            '-f',
+            'null',
+          ]
+          const pass2Args = [
+            ...baseVideo,
+            ...(hevc
+              ? ['-x265-params', `pass=2:stats=${escapedPassLog}:log-level=error`]
+              : ['-pass', '2', '-passlogfile', passLog]),
+            ...(audioKbps > 0 ? ['-map', '0:a:0?', '-c:a', 'aac', '-b:a', `${audioKbps}k`] : ['-an']),
+            ...subArgs,
+            '-map_chapters',
+            '0',
+            '-movflags',
+            '+faststart',
+          ]
+          await runFfmpegPass(ffmpeg, source, nullOut, duration, pass1Args, {
+            signal,
+            inputArgs,
+            onProcessing: p =>
+              onProcessing(
+                p
+                  ? {
+                      fraction: p.fraction * 0.5,
+                      speed: p.speed,
+                      eta: Math.round(p.eta + duration / p.speed),
+                    }
+                  : undefined,
+              ),
+          })
+          await runFfmpegPass(ffmpeg, source, temp, duration, pass2Args, {
+            signal,
+            inputArgs,
+            onProcessing: p =>
+              onProcessing(
+                p
+                  ? {
+                      fraction: 0.5 + p.fraction * 0.5,
+                      speed: p.speed,
+                      eta: p.eta,
+                    }
+                  : undefined,
+              ),
+          })
+        }
+        await encode(videoBps)
+        const encoded = await fs.stat(temp)
+        if (encoded.size > options.maxSize) {
+          // Subtract the measured excess from the video budget, keeping audio fixed.
+          const excessBps = Math.ceil(((encoded.size - options.maxSize) * 8) / duration)
+          const retryBps = Math.max(32_000, Math.floor((videoBps - excessBps) * 0.95))
+          if (retryBps < videoBps) {
+            signal.throwIfAborted()
+            onProcessing()
+            await encode(retryBps)
+          }
         }
       }
     } else {
@@ -214,14 +262,11 @@ export async function optimize(
         preset: 'medium',
         pixFmt,
         x265Params: hevc ? 'log-level=error' : undefined,
-        vf: scaleFilter,
+        vf: videoFilter,
         tag: hevc ? 'hvc1' : undefined,
-        prefixArgs: ['-map', '0:V:0', '-map', '0:a:0?'],
+        prefixArgs: mute ? ['-map', '0:V:0'] : ['-map', '0:V:0', '-map', '0:a:0?'],
         suffixArgs: [
-          '-c:a',
-          'aac',
-          '-b:a',
-          `${config.audio}k`,
+          ...(mute ? ['-an'] : ['-c:a', 'aac', '-b:a', `${config.audio}k`]),
           ...subArgs,
           '-map_chapters',
           '0',
@@ -246,7 +291,13 @@ export async function optimize(
     const {size} = await fs.stat(temp)
     signal.throwIfAborted()
     const sizes = `${formatBytes(stat.size)} → ${formatBytes(size)}`
-    if (!isTrimmed && size >= stat.size && (!options.maxSize || stat.size <= options.maxSize)) {
+    if (
+      !isTrimmed &&
+      !options.mute &&
+      !options.fps &&
+      size >= stat.size &&
+      (!options.maxSize || stat.size <= options.maxSize)
+    ) {
       return {filepath: source, summary: `${sizes} · 0% saved · kept original only`}
     }
     if (options.maxSize && size > options.maxSize) {
@@ -305,7 +356,7 @@ export async function exportGif(
   if (options.end !== undefined) inputArgs.push('-to', String(options.end))
 
   const fps = Math.max(1, Math.min(30, options.fps ?? 15))
-  const width = Math.max(64, Math.min(1280, options.width ?? 480))
+  const width = Math.max(64, Math.min(1920, options.width ?? 480))
   const vf = `fps=${fps},scale=min(iw\\,${width}):-1:flags=lanczos`
 
   await fs.mkdir(options.output, {recursive: true})
@@ -425,6 +476,45 @@ export async function extractAudio(
     signal.throwIfAborted()
     const filepath = await publish(temp, path.join(options.output, `${path.parse(source).name}.${format}`))
     return {filepath, summary: `${formatBytes(size)} · ${format.toUpperCase()} audio${isTrimmed ? ' · trimmed' : ''}`}
+  } finally {
+    await fs.rm(staging, {recursive: true, force: true})
+  }
+}
+
+export type ExtractFrameOptions = {
+  output: string
+  start?: number
+}
+
+/**
+ * Grab a single lossless PNG frame from a local video at `options.start` (default 0s).
+ */
+export async function extractFrame(input: string, ffmpeg: string, options: ExtractFrameOptions, signal: AbortSignal) {
+  const source = path.resolve(input)
+  const stat = await fs.stat(source)
+  if (!stat.isFile()) throw new Error(`Expected a video file: ${source}`)
+
+  let fullDuration = 0
+  await inspectStreams(ffmpeg, source, signal, seconds => {
+    fullDuration = seconds
+  })
+  const start = options.start ?? 0
+  if (fullDuration > 0 && start >= fullDuration) {
+    throw new Error(`--start (${start}s) is past the end of the video (${fullDuration.toFixed(1)}s).`)
+  }
+  const inputArgs = start > 0 ? ['-ss', String(start)] : []
+  await fs.mkdir(options.output, {recursive: true})
+  const staging = await fs.mkdtemp(path.join(options.output, '.snag-frame-'))
+  const temp = path.join(staging, 'frame.png')
+  try {
+    await runFfmpegPass(ffmpeg, source, temp, 0, ['-frames:v', '1', '-q:v', '2'], {
+      signal,
+      inputArgs,
+    })
+    const {size} = await fs.stat(temp)
+    signal.throwIfAborted()
+    const filepath = await publish(temp, path.join(options.output, `${path.parse(source).name}.frame.png`))
+    return {filepath, summary: `${formatBytes(size)} · PNG frame`}
   } finally {
     await fs.rm(staging, {recursive: true, force: true})
   }

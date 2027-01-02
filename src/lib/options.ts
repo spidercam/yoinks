@@ -8,12 +8,14 @@ import {
   type FilenameStyle,
   isAudioFormat,
   isFilenameStyle,
+  isValidProxyUrl,
   type Preferences,
 } from './args.js'
 import {type Preset, presets} from './optimize.js'
 import type {DownloadChoice} from './ytdlp.js'
 
 export const DEFAULT_PREFERENCES_FILE = path.join(os.homedir(), '.config/snag/preferences.json')
+export const DEFAULT_ARCHIVE_FILE = path.join(os.homedir(), '.config/snag/archive.txt')
 
 export type ResolvedPreferences = {
   output: string
@@ -21,6 +23,9 @@ export type ResolvedPreferences = {
   audioFormat?: AudioFormat
   height: number
   cookies?: string
+  proxy?: string
+  archive?: string
+  notify?: boolean
   preset?: Preset
   theme?: ThemeMode
   sponsorBlock?: boolean
@@ -57,6 +62,17 @@ export function preferences(args: CliArgs, file = DEFAULT_PREFERENCES_FILE): Res
         ? undefined
         : args.cookies
       : saved.cookies
+  const rawProxy =
+    args.proxy !== undefined ? (args.proxy === 'none' || args.proxy === 'off' ? undefined : args.proxy) : saved.proxy
+  const rawArchive =
+    args.archive !== undefined
+      ? args.archive === false || args.archive === 'none' || args.archive === 'off'
+        ? undefined
+        : args.archive === true
+          ? DEFAULT_ARCHIVE_FILE
+          : path.resolve(args.archive)
+      : saved.archive
+  const rawNotify = args.notify ?? saved.notify
   const rawPreset = args.preset ?? saved.preset
   const rawTheme = args.themeMode ?? saved.theme
   const rawAudioFormat = args.audioFormat ?? saved.audioFormat
@@ -70,6 +86,9 @@ export function preferences(args: CliArgs, file = DEFAULT_PREFERENCES_FILE): Res
     height: args.height ?? saved.height ?? 0,
     ...(rawAudioFormat !== undefined ? {audioFormat: rawAudioFormat} : {}),
     ...(rawCookies !== undefined ? {cookies: rawCookies} : {}),
+    ...(rawProxy !== undefined ? {proxy: rawProxy} : {}),
+    ...(rawArchive !== undefined ? {archive: rawArchive} : {}),
+    ...(rawNotify !== undefined ? {notify: rawNotify} : {}),
     ...(rawPreset !== undefined ? {preset: rawPreset} : {}),
     ...(rawTheme !== undefined ? {theme: rawTheme} : {}),
     ...(rawSponsorBlock !== undefined ? {sponsorBlock: rawSponsorBlock} : {}),
@@ -84,6 +103,9 @@ export function preferences(args: CliArgs, file = DEFAULT_PREFERENCES_FILE): Res
     (options.audioFormat !== undefined && !isAudioFormat(options.audioFormat)) ||
     (options.cookies !== undefined &&
       (typeof options.cookies !== 'string' || !options.cookies || /\s/.test(options.cookies))) ||
+    (options.proxy !== undefined && (typeof options.proxy !== 'string' || !isValidProxyUrl(options.proxy))) ||
+    (options.archive !== undefined && (typeof options.archive !== 'string' || !options.archive)) ||
+    (options.notify !== undefined && typeof options.notify !== 'boolean') ||
     (options.preset !== undefined && !Object.hasOwn(presets, options.preset)) ||
     (options.theme !== undefined && !isThemeMode(options.theme)) ||
     (options.sponsorBlock !== undefined && typeof options.sponsorBlock !== 'boolean') ||

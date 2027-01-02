@@ -1,8 +1,10 @@
 import {isThemeMode, type ThemeMode} from '../theme.js'
+import {type CompletionShell, isCompletionShell} from './completions.js'
 import {localFile} from './local.js'
 import {type Preset, parseByteSize, presets} from './optimize.js'
 import {isProbablyUrl} from './platforms.js'
 import {parseTimestamp} from './quicktime.js'
+import {isTranscriptFormat, type TranscriptFormat} from './transcript.js'
 
 export const AUDIO_FORMATS = ['mp3', 'm4a', 'wav', 'flac'] as const
 export type AudioFormat = (typeof AUDIO_FORMATS)[number]
@@ -18,12 +20,24 @@ export function isFilenameStyle(value: unknown): value is FilenameStyle {
   return typeof value === 'string' && (FILENAME_STYLES as readonly string[]).includes(value)
 }
 
+export function isValidProxyUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value.trim())
+    return ['http:', 'https:', 'socks4:', 'socks4a:', 'socks5:', 'socks5h:'].includes(parsed.protocol)
+  } catch {
+    return false
+  }
+}
+
 export type Preferences = {
   format?: 'mp4' | 'original' | 'audio'
   audioFormat?: AudioFormat
   height?: number
   output?: string
   cookies?: string
+  proxy?: string
+  archive?: string
+  notify?: boolean
   preset?: Preset
   theme?: ThemeMode
   sponsorBlock?: boolean
@@ -32,19 +46,30 @@ export type Preferences = {
   filenameStyle?: FilenameStyle
 }
 
-export type CliArgs = Preferences & {
+export type CliArgs = Omit<Preferences, 'archive'> & {
+  archive?: string | boolean
   optimize?: Preset
   gif?: boolean
+  gifFps?: number
+  gifWidth?: number
   hevc?: boolean
   maxSize?: number
+  fps?: number
+  mute?: boolean
   start?: number
   end?: number
   subs?: boolean | string
+  transcript?: TranscriptFormat
+  splitChapters?: boolean
+  thumbnail?: boolean
+  json?: boolean
+  dryRun?: boolean
   template?: string
   keepOriginal?: boolean
   concurrency?: number
   urls?: string[]
-  command?: 'doctor' | 'update'
+  command?: 'doctor' | 'update' | 'completions'
+  completions?: CompletionShell
   playlist?: boolean
   save?: boolean
   direct?: boolean
@@ -79,12 +104,87 @@ export function parseArgs(args: string[]): CliArgs {
     } else if (arg === '--doctor' || arg === '--update') {
       if (args.length !== 1) return {...result, error: 'use this command alone'}
       result.command = arg === '--doctor' ? 'doctor' : 'update'
+    } else if (arg === '--completions' || arg.startsWith('--completions=')) {
+      const value = arg === '--completions' ? args[++index] : arg.slice('--completions='.length)
+      const expectedLength = arg === '--completions' ? 2 : 1
+      if (args.length !== expectedLength) return {...result, error: 'use --completions alone'}
+      if (!isCompletionShell(value)) return {...result, error: '--completions needs zsh, bash, or fish'}
+      result.command = 'completions'
+      result.completions = value
     } else if (arg === '--optimize') {
       result.optimize ??= 'balanced'
       result.direct = true
     } else if (arg === '--gif') {
       result.gif = true
       result.direct = true
+    } else if (arg === '--gif-fps' || arg.startsWith('--gif-fps=')) {
+      const value = arg === '--gif-fps' ? args[++index] : arg.slice('--gif-fps='.length)
+      const parsed = value && /^\d+$/.test(value) ? Number(value) : Number.NaN
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 30)
+        return {...result, error: '--gif-fps needs a number from 1 to 30'}
+      result.gifFps = parsed
+      result.gif = true
+      result.direct = true
+    } else if (arg === '--gif-width' || arg.startsWith('--gif-width=')) {
+      const value = arg === '--gif-width' ? args[++index] : arg.slice('--gif-width='.length)
+      const parsed = value && /^\d+$/.test(value) ? Number(value) : Number.NaN
+      if (!Number.isSafeInteger(parsed) || parsed < 64 || parsed > 1920)
+        return {...result, error: '--gif-width needs a width from 64 to 1920'}
+      result.gifWidth = parsed
+      result.gif = true
+      result.direct = true
+    } else if (arg === '--fps' || arg.startsWith('--fps=')) {
+      const value = arg === '--fps' ? args[++index] : arg.slice('--fps='.length)
+      const parsed = value && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : Number.NaN
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 120)
+        return {...result, error: '--fps needs a number from 1 to 120'}
+      result.fps = parsed
+      result.optimize ??= 'balanced'
+      result.direct = true
+    } else if (arg === '--mute') {
+      result.mute = true
+      result.optimize ??= 'balanced'
+      result.direct = true
+    } else if (arg === '--transcript' || arg.startsWith('--transcript=')) {
+      if (arg === '--transcript') {
+        result.transcript = 'txt'
+      } else {
+        const value = arg.slice('--transcript='.length)
+        if (!isTranscriptFormat(value)) return {...result, error: '--transcript needs txt, srt, or vtt'}
+        result.transcript = value
+      }
+      result.direct = true
+    } else if (arg === '--split-chapters') {
+      result.splitChapters = true
+    } else if (arg === '--thumbnail') {
+      result.thumbnail = true
+      result.direct = true
+    } else if (arg === '--json') {
+      result.json = true
+      result.direct = true
+    } else if (arg === '--dry-run' || arg === '--info') {
+      result.dryRun = true
+      result.direct = true
+    } else if (arg === '--notify') {
+      result.notify = true
+    } else if (arg === '--no-notify') {
+      result.notify = false
+    } else if (arg === '--proxy' || arg.startsWith('--proxy=')) {
+      const value = arg === '--proxy' ? args[++index] : arg.slice('--proxy='.length)
+      if (!value) return {...result, error: '--proxy needs a URL (e.g. http://127.0.0.1:8080) or none'}
+      if (value !== 'none' && value !== 'off' && !isValidProxyUrl(value))
+        return {...result, error: '--proxy needs an http(s) or socks URL, or none'}
+      result.proxy = value
+    } else if (arg === '--archive' || arg.startsWith('--archive=')) {
+      if (arg === '--archive') {
+        result.archive = true
+      } else {
+        const value = arg.slice('--archive='.length)
+        if (!value || value.startsWith('-')) return {...result, error: '--archive needs a file path or none'}
+        result.archive = value
+      }
+    } else if (arg === '--no-archive') {
+      result.archive = false
     } else if (arg === '--sponsorblock') {
       result.sponsorBlock = true
     } else if (arg === '--no-sponsorblock') {
@@ -193,9 +293,11 @@ export function parseArgs(args: string[]): CliArgs {
     return {...result, error: '--end must be after --start'}
   if (result.format === 'audio' && result.height !== undefined) return {...result, error: 'audio has no resolution'}
   const local = positional.filter(input => !isProbablyUrl(input))
-  if (!result.optimize && local.some(input => !localFile(input)))
+  if (!result.optimize && !result.thumbnail && local.some(input => !localFile(input)))
     return {...result, error: 'expected HTTP(S) URLs or existing video files'}
   if (local.length && result.playlist) return {...result, error: '--playlist requires URLs'}
+  if (local.length && result.transcript) return {...result, error: '--transcript requires URLs'}
+  if (local.length && result.splitChapters) return {...result, error: '--split-chapters requires URLs'}
   if ((local.length || result.optimize) && result.format === 'original')
     return {...result, error: 'optimization requires MP4 video'}
   if (result.optimize && result.format === 'audio') return {...result, error: 'optimization requires MP4 video'}

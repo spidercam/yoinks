@@ -5,7 +5,7 @@ import path from 'node:path'
 import test from 'node:test'
 import {createTestRenderer} from '@opentui/core/testing'
 import {runApp} from '../app.js'
-import {preferences} from '../lib/options.js'
+import {DEFAULT_ARCHIVE_FILE, preferences} from '../lib/options.js'
 
 async function checkHover(tr: Awaited<ReturnType<typeof createTestRenderer>>, text: string) {
   const lines = tr.captureCharFrame().split('\n')
@@ -349,6 +349,20 @@ test('preferences panel edits and saves settings, and history drawer filters rec
     const saved = JSON.parse(await fs.readFile(prefsFile, 'utf8')) as {cookies?: string}
     assert.equal(saved.cookies, 'safari')
 
+    for (let i = 0; i < 4; i++) tr.mockInput.pressKey('k')
+    tr.mockInput.pressEnter()
+    tr.mockInput.pressKey('j')
+    tr.mockInput.pressEnter()
+    tr.mockInput.pressKey('j')
+    tr.mockInput.pressEnter()
+    await tr.renderOnce()
+    await tr.mockInput.typeText('http://localhost:8888')
+    tr.mockInput.pressEnter()
+    const updated = JSON.parse(await fs.readFile(prefsFile, 'utf8'))
+    assert.equal(updated.archive, DEFAULT_ARCHIVE_FILE)
+    assert.equal(updated.notify, true)
+    assert.equal(updated.proxy, 'http://localhost:8888')
+
     // Esc back to input, then open recent history via Ctrl+R
     tr.mockInput.pressEscape()
     await tr.renderOnce()
@@ -458,5 +472,164 @@ test('preset screen trims local file and extracts audio, and queue retries faile
     await app2
   } finally {
     await tr2.dispose()
+  }
+})
+
+for (const mode of ['transcript', 'thumbnail', 'split', 'skip']) {
+  test(`picker retries with cookies and handles ${mode}`, async () => {
+    const tr = await createTestRenderer({width: 96, height: 34, kittyKeyboard: true})
+    try {
+      const props = baseProps({initialUrl: 'https://example.com/video'})
+      Object.assign(props.options, {
+        cookies: 'safari',
+        proxy: 'http://localhost:8888',
+        archive: '/tmp/archive',
+        notify: true,
+      })
+      const probes: unknown[] = []
+      const notices: string[] = []
+      let received: unknown
+      const app = runApp(tr.renderer, props, {
+        ensureYtDlp: async () => 'yt-dlp',
+        findFfmpeg: async () => 'ffmpeg',
+        probe: async (_bin, _url, _signal, opts) => {
+          probes.push(opts)
+          if (probes.length === 1) throw new Error('Sign in to confirm your age')
+          return {
+            infoJson: '{}',
+            info: {
+              title: 'Example video',
+              formats: [{format_id: '1', height: 720, vcodec: 'avc1'}],
+              chapters: [
+                {title: 'Intro', start_time: 0, end_time: 10},
+                {title: 'End', start_time: 10, end_time: 20},
+              ],
+            },
+          }
+        },
+        downloadAll: async opts => {
+          received = opts
+          return mode === 'skip' ? [] : ['one.mp4', 'two.mp4']
+        },
+        downloadTranscript: async opts => {
+          received = opts
+          return ['sub.srt']
+        },
+        downloadThumbnail: async opts => {
+          received = opts
+          return 'thumb.png'
+        },
+        sendNotification: opts => {
+          notices.push(opts.body)
+          return true
+        },
+        addToHistory: () => [],
+      })
+      await tr.waitForFrame(f => f.includes('retry with chrome cookies'))
+      tr.mockInput.pressKey('k')
+      await tr.waitForFrame(f => f.includes('Example video'))
+      assert.deepEqual(probes[1], {cookies: 'chrome', proxy: props.options.proxy})
+      if (mode === 'transcript' || mode === 'thumbnail') {
+        tr.mockInput.pressKey('x')
+        for (let i = 0; i < (mode === 'transcript' ? 4 : 3); i++) tr.mockInput.pressKey('k')
+      } else if (mode === 'split') tr.mockInput.pressKey('p')
+      tr.mockInput.pressEnter()
+      const done = await tr.waitForFrame(f => f.includes('snagged!') || f.includes('archive · skipped'))
+      assert.match(
+        done,
+        {transcript: /sub\.srt/, thumbnail: /thumb\.png/, split: /Saved 2 chapters/, skip: /archive · skipped/}[mode]!,
+      )
+      assert.partialDeepStrictEqual(received, {
+        cookies: 'chrome',
+        proxy: props.options.proxy,
+        ...(mode === 'transcript'
+          ? {format: 'srt'}
+          : mode === 'split'
+            ? {archive: '/tmp/archive', splitChapters: true}
+            : {}),
+      })
+      assert.equal(notices.length, 1)
+      tr.mockInput.pressCtrlC()
+      await app
+    } finally {
+      await tr.dispose()
+    }
+  })
+}
+
+for (const mode of ['video', 'frame', 'gif']) {
+  test(`preset forwards ${mode} options`, async () => {
+    const tr = await createTestRenderer({width: 90, height: 30, kittyKeyboard: true})
+    try {
+      let received: unknown
+      const app = runApp(tr.renderer, baseProps({initialUrl: '/tmp/example.mov', start: 5}), {
+        findFfmpeg: async () => 'ffmpeg',
+        optimize: async (_file, _bin, _preset, opts) => {
+          received = opts
+          return {filepath: 'video.mp4', summary: 'video'}
+        },
+        extractFrame: async (_file, _bin, opts) => {
+          received = opts
+          return {filepath: 'still.png', summary: 'frame'}
+        },
+        exportGif: async (_file, _bin, opts) => {
+          received = opts
+          return {filepath: 'clip.gif', summary: 'gif'}
+        },
+      })
+      await tr.renderOnce()
+      for (const key of ['f', 'm', 'g']) tr.mockInput.pressKey(key)
+      await tr.renderOnce()
+      assert.match(tr.captureCharFrame(), /30fps[\s\S]*Muted[\s\S]*720px · 20fps/)
+      for (let i = 0; i < (mode === 'video' ? 0 : mode === 'frame' ? 2 : 3); i++) tr.mockInput.pressKey('k')
+      tr.mockInput.pressEnter()
+      await tr.waitForFrame(f => f.includes('snagged!'))
+      assert.partialDeepStrictEqual(received, {
+        start: 5,
+        ...(mode === 'video' ? {fps: 30, mute: true} : mode === 'gif' ? {width: 720, fps: 20} : {}),
+      })
+      tr.mockInput.pressCtrlC()
+      await app
+    } finally {
+      await tr.dispose()
+    }
+  })
+}
+
+test('auth retry resumes the selected download without stale metadata', async () => {
+  const tr = await createTestRenderer({width: 90, height: 30, kittyKeyboard: true})
+  try {
+    const props = baseProps({initialUrl: 'https://example.com/video'})
+    props.options.cookies = 'edge'
+    const attempts: unknown[] = []
+    const app = runApp(tr.renderer, props, {
+      ensureYtDlp: async () => 'yt-dlp',
+      findFfmpeg: async () => 'ffmpeg',
+      probe: async () => ({
+        infoJson: '{}',
+        info: {title: 'Private clip', formats: [{format_id: '1', height: 720, vcodec: 'avc1'}]},
+      }),
+      download: async opts => {
+        attempts.push([opts.cookies, opts.infoJson])
+        if (opts.cookies !== 'safari') throw new Error('login required')
+        return 'clip.mp4'
+      },
+      addToHistory: () => [],
+    })
+    await tr.waitForFrame(f => f.includes('Private clip'))
+    tr.mockInput.pressEnter()
+    const lines = (await tr.waitForFrame(f => f.includes('retry with safari cookies'))).split('\n')
+    const y = lines.findIndex(line => line.includes('retry with safari cookies'))
+    await tr.mockMouse.click(lines[y]!.indexOf('safari'), y)
+    await tr.waitForFrame(f => f.includes('snagged!'))
+    assert.deepEqual(attempts, [
+      ['edge', '{}'],
+      ['edge', undefined],
+      ['safari', undefined],
+    ])
+    tr.mockInput.pressCtrlC()
+    await app
+  } finally {
+    await tr.dispose()
   }
 })

@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url'
 import type {Outcome} from './app.js'
 import {parseArgs} from './lib/args.js'
 import {batch, doctor} from './lib/commands.js'
+import {generateCompletions} from './lib/completions.js'
 import {preferences} from './lib/options.js'
 import {isProbablyUrl} from './lib/platforms.js'
 import {updateYtDlp} from './lib/ytdlp.js'
@@ -35,14 +36,26 @@ const HELP = `
     --preset NAME        light, balanced (default), or maximum (implies --optimize)
     --hevc               use HEVC (H.265) for smaller optimized MP4s (implies --optimize)
     --max-size SIZE      enforce a maximum file size like 25MB (implies --optimize)
+    --fps N              cap output frame rate like 30 (implies --optimize)
+    --mute               strip audio track when optimizing (implies --optimize)
     --gif                export video or clip as an animated GIF
+    --gif-fps N          GIF frame rate 1-30 (default 15, implies --gif)
+    --gif-width N        GIF max width in px 64-1920 (default 480, implies --gif)
     --no-keep-original   remove downloaded source after optimizing a URL
     --start TIME         trim start (e.g. 15, 1:30, 0:01:30)
     --end TIME           trim end (e.g. 45, 2:00, 0:02:00)
     --subs[=LANGS]       download and embed subtitles (e.g. --subs or --subs=en,es)
+    --transcript[=FMT]   export subtitles/transcript only: txt (default), srt, or vtt
+    --thumbnail          download cover thumbnail or grab PNG frame from local video
+    --split-chapters     split download into separate files per chapter
     --sponsorblock       remove SponsorBlock segments on supported sites
     --embed-meta         embed title, artist, and cover-art thumbnail into output
     --limit-rate RATE    cap download speed (e.g. 5M, 500K)
+    --proxy URL          HTTP/SOCKS proxy URL (or none to clear saved proxy)
+    --archive[=FILE]     skip already-downloaded video IDs (default ~/.config/snag/archive.txt)
+    --notify             send a desktop notification when finished
+    --json               emit structured JSON output for scripting
+    --dry-run, --info    inspect metadata and formats without downloading
     --template TPL       custom yt-dlp output filename template
     --best               best available resolution
     --1080p              cap height (also --720p, --2160p, etc.)
@@ -54,7 +67,8 @@ const HELP = `
     --cookies NAME       read browser cookies (safari, chrome, firefox, or none)
     --playlist           download an entire playlist instead of a single video
     --concurrency N      parallel batch downloads (1-16, default 1)
-    --save               remember output, format, resolution, cookies, preset, and theme
+    --save               remember output, format, resolution, cookies, proxy, archive, preset, and theme
+    --completions SHELL  print shell completions for zsh, bash, or fish
     --doctor             check dependencies and paths
     --update             update spidercam/snag and yt-dlp
 
@@ -94,6 +108,10 @@ async function run() {
     console.log('spidercam/snag', VERSION)
     return doctor()
   }
+  if (args.command === 'completions' && args.completions) {
+    process.stdout.write(generateCompletions(args.completions))
+    return
+  }
   if (args.command === 'update') {
     const script = fileURLToPath(new URL('../install.sh', import.meta.url))
     if (path.basename(path.dirname(path.dirname(script))) !== 'node_modules')
@@ -114,6 +132,8 @@ async function run() {
     height: args.height ?? 0,
     hevc: args.hevc,
     maxSize: args.maxSize,
+    fps: args.fps,
+    mute: args.mute,
     start: args.start,
     end: args.end,
     subs: Boolean(args.subs),
@@ -132,10 +152,20 @@ async function run() {
     optimize: activeOptimize,
     optimizeOptions,
     gif: args.gif,
+    gifFps: args.gifFps,
+    gifWidth: args.gifWidth,
     subs: args.subs,
+    transcript: args.transcript,
+    thumbnail: args.thumbnail,
+    splitChapters: args.splitChapters,
     sponsorBlock: args.sponsorBlock ?? options.sponsorBlock,
     embedMeta: args.embedMeta ?? options.embedMeta,
     limitRate: args.limitRate ?? options.limitRate,
+    proxy: options.proxy,
+    archive: options.archive,
+    notify: options.notify,
+    json: args.json,
+    dryRun: args.dryRun,
     template: args.template,
     start: args.start,
     end: args.end,
@@ -173,6 +203,9 @@ async function run() {
   let outcome: Outcome = {}
   try {
     outcome = await runApp(renderer, {
+      splitChapters: args.splitChapters,
+      gifWidth: args.gifWidth,
+      gifFps: args.gifFps,
       options,
       optimizeOptions,
       defaultPreset: args.preset ?? options.preset,

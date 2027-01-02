@@ -1,6 +1,6 @@
 {
   "name": "snag",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "snag any video from YouTube, X, Instagram, Threads & 1800+ sites — right from your terminal. paste. snag. done.",
   "type": "module",
   "bin": {

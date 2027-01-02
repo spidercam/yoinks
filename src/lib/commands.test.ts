@@ -239,4 +239,92 @@ describe('batch', () => {
       /Missing FFmpeg/,
     )
   })
+
+  test('supports --dry-run with --json output without downloading', async () => {
+    const logs: string[] = []
+    await batch(
+      ['https://youtu.be/abc'],
+      baseOptions,
+      {dryRun: true, json: true},
+      {
+        findFfmpeg: async () => undefined,
+        ensureYtDlp: async () => '/bin/yt-dlp',
+        probe: async () => ({
+          info: {
+            title: 'Demo Video',
+            uploader: 'Creator',
+            duration: 95,
+            formats: [{format_id: '137', vcodec: 'avc1', height: 1080, ext: 'mp4'}],
+            chapters: [{title: 'Intro', start_time: 0, end_time: 30}],
+            subtitles: {en: []},
+          },
+          infoJson: '{}',
+        }),
+        log: (...args) => logs.push(args.join(' ')),
+        error: () => {},
+      },
+    )
+    const parsed = JSON.parse(logs.join('\n'))
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.items.length, 1)
+    assert.equal(parsed.items[0].status, 'dry-run')
+    assert.equal(parsed.items[0].info.title, 'Demo Video')
+    assert.deepEqual(parsed.items[0].info.subtitles, ['en'])
+  })
+
+  test('supports --transcript, --thumbnail, --archive skip, and --notify', async () => {
+    const logs: string[] = []
+    const notified: Array<{title: string; body: string}> = []
+    await batch(
+      ['https://youtu.be/abc'],
+      baseOptions,
+      {transcript: 'txt', notify: true},
+      {
+        findFfmpeg: async () => undefined,
+        ensureYtDlp: async () => '/bin/yt-dlp',
+        addToHistory: () => [],
+        downloadTranscript: async () => ['/tmp/out/demo.en.txt'],
+        sendNotification: opts => {
+          notified.push({title: opts.title, body: opts.body})
+          return true
+        },
+        log: (...args) => logs.push(args.join(' ')),
+        error: () => {},
+      },
+    )
+    assert.deepEqual(logs, ['/tmp/out/demo.en.txt'])
+    assert.equal(notified.length, 1)
+    assert.ok(notified[0]!.body.includes('demo.en.txt'))
+
+    const thumbLogs: string[] = []
+    await batch(
+      ['https://youtu.be/abc'],
+      baseOptions,
+      {thumbnail: true, json: true},
+      {
+        findFfmpeg: async () => '/bin/ffmpeg',
+        ensureYtDlp: async () => '/bin/yt-dlp',
+        addToHistory: () => [],
+        downloadThumbnail: async () => ['/tmp/out/demo.png'][0]!,
+        log: (...args) => thumbLogs.push(args.join(' ')),
+        error: () => {},
+      },
+    )
+    assert.equal(JSON.parse(thumbLogs.join('\n')).items[0].files[0], '/tmp/out/demo.png')
+
+    const skipLogs: string[] = []
+    await batch(
+      ['https://youtu.be/abc'],
+      baseOptions,
+      {archive: '/tmp/archive.txt', json: true},
+      {
+        findFfmpeg: async () => '/bin/ffmpeg',
+        ensureYtDlp: async () => '/bin/yt-dlp',
+        downloadAll: async () => [],
+        log: (...args) => skipLogs.push(args.join(' ')),
+        error: () => {},
+      },
+    )
+    assert.equal(JSON.parse(skipLogs.join('\n')).items[0].status, 'skipped')
+  })
 })

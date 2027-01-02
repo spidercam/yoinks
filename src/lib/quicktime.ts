@@ -42,20 +42,39 @@ export type VideoEncodeSpec = {
   suffixArgs?: string[]
 }
 
-export function buildVideoEncodeArgs(spec: VideoEncodeSpec, mode: 'software' | 'hardware'): string[] {
+export type HardwareBackend = 'videotoolbox' | 'nvenc'
+
+export function buildVideoEncodeArgs(
+  spec: VideoEncodeSpec,
+  mode: 'software' | 'hardware',
+  backend: HardwareBackend = 'videotoolbox',
+): string[] {
   const isHevc = spec.codec === 'hevc'
   const pixFmt = spec.pixFmt ?? 'yuv420p'
   const videoArgs =
     mode === 'hardware'
-      ? [
-          '-c:v',
-          isHevc ? 'hevc_videotoolbox' : 'h264_videotoolbox',
-          '-allow_sw',
-          '0',
-          '-q:v',
-          spec.hardwareQuality,
-          ...(isHevc && isTenBit(pixFmt) ? ['-profile:v', 'main10', '-pix_fmt', 'p010le'] : ['-pix_fmt', 'yuv420p']),
-        ]
+      ? backend === 'nvenc'
+        ? [
+            '-c:v',
+            isHevc ? 'hevc_nvenc' : 'h264_nvenc',
+            '-rc',
+            'vbr',
+            '-cq',
+            spec.crf,
+            '-b:v',
+            '0',
+            '-pix_fmt',
+            isHevc && isTenBit(pixFmt) ? 'p010le' : 'yuv420p',
+          ]
+        : [
+            '-c:v',
+            isHevc ? 'hevc_videotoolbox' : 'h264_videotoolbox',
+            '-allow_sw',
+            '0',
+            '-q:v',
+            spec.hardwareQuality,
+            ...(isHevc && isTenBit(pixFmt) ? ['-profile:v', 'main10', '-pix_fmt', 'p010le'] : ['-pix_fmt', 'yuv420p']),
+          ]
       : [
           '-c:v',
           isHevc ? 'libx265' : 'libx264',

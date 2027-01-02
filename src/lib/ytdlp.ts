@@ -264,10 +264,11 @@ export async function probePlaylist(
   ytdlp: string,
   url: string,
   signal?: AbortSignal,
-  opts?: {cookies?: string},
+  opts?: {cookies?: string; proxy?: string},
 ): Promise<PlaylistInfo | undefined> {
   const args = ['--ignore-config', '--flat-playlist', '-J', '--no-warnings']
   if (opts?.cookies) args.push('--cookies-from-browser', opts.cookies)
+  if (opts?.proxy) args.push('--proxy', opts.proxy)
   args.push(url)
 
   const stdout = await new Promise<string>((resolve, reject) => {
@@ -359,10 +360,11 @@ export async function probe(
   ytdlp: string,
   url: string,
   signal?: AbortSignal,
-  opts?: {cookies?: string},
+  opts?: {cookies?: string; proxy?: string},
 ): Promise<ProbeResult> {
   const args = ['--ignore-config', '-J', '--no-playlist', '--no-warnings']
   if (opts?.cookies) args.push('--cookies-from-browser', opts.cookies)
+  if (opts?.proxy) args.push('--proxy', opts.proxy)
   args.push(url)
 
   const stdout = await new Promise<string>((resolve, reject) => {
@@ -498,10 +500,13 @@ export type DownloadOptions = {
   choice: DownloadChoice
   outDir: string
   cookies?: string
+  proxy?: string
+  archive?: string
   playlist?: boolean
   subs?: boolean | string
   sponsorBlock?: boolean | string
   embedMeta?: boolean
+  splitChapters?: boolean
   limitRate?: string
   filenameStyle?: FilenameStyle
   template?: string
@@ -579,6 +584,9 @@ async function runDownload(
   signal?: AbortSignal,
   infoJsonPath?: string,
 ) {
+  if (opts.archive) {
+    await fs.mkdir(path.dirname(path.resolve(opts.archive)), {recursive: true})
+  }
   const outputTemplate = resolveOutputTemplate(opts)
   const extraArgs: string[] = []
   if (opts.subs && opts.choice.kind !== 'audio') {
@@ -591,8 +599,14 @@ async function runDownload(
   if (opts.embedMeta) {
     extraArgs.push('--embed-metadata', '--embed-thumbnail')
   }
+  if (opts.splitChapters) {
+    extraArgs.push('--split-chapters')
+  }
   if (opts.limitRate) {
     extraArgs.push('--limit-rate', opts.limitRate)
+  }
+  if (opts.archive) {
+    extraArgs.push('--download-archive', path.resolve(opts.archive))
   }
   if (opts.start !== undefined || opts.end !== undefined) {
     const startStr = opts.start !== undefined ? formatTimestamp(opts.start) : '00:00:00'
@@ -602,6 +616,7 @@ async function runDownload(
   const args = [
     '--ignore-config',
     ...(opts.cookies ? ['--cookies-from-browser', opts.cookies] : []),
+    ...(opts.proxy ? ['--proxy', opts.proxy] : []),
     ...(infoJsonPath ? ['--load-info-json', infoJsonPath] : [opts.url]),
     ...opts.choice.args,
     ...extraArgs,
@@ -629,6 +644,7 @@ async function runDownload(
     activeChildren.add(child)
 
     let stderr = ''
+    let sawArchiveSkip = false
     const filepaths: string[] = []
     let part = 0
     let totalParts = 1
@@ -637,6 +653,9 @@ async function runDownload(
     const processLine = (rawLine: string) => {
       const line = rawLine.trim()
       if (!line) return
+      if (line.includes('has already been recorded in the archive')) {
+        sawArchiveSkip = true
+      }
       if (line.startsWith(PROGRESS_PREFIX)) {
         const [downloaded, total, totalEstimate, speed, eta] = line.slice(PROGRESS_PREFIX.length).split('|')
         const downloadedBytes = toNumber(downloaded) ?? 0
@@ -685,15 +704,29 @@ async function runDownload(
       }
       if (code === 0 && filepaths.length > 0) {
         resolve(filepaths)
+      } else if (code === 0 && opts.archive && (sawArchiveSkip || stderr.includes('has already been recorded'))) {
+        resolve([])
       } else {
         reject(new Error(cleanYtDlpError(stderr) || `Download failed (yt-dlp exit code ${code}).`))
       }
     })
   })
 
+  let resolvedPaths = downloadedPaths
+  if (opts.splitChapters && resolvedPaths.length > 0) {
+    const dirEntries = (await fs.readdir(opts.outDir))
+      .filter(name => !name.startsWith('.'))
+      .map(name => path.join(opts.outDir, name))
+      .sort()
+    const chapterFiles = dirEntries.filter(entry => !resolvedPaths.includes(entry))
+    if (chapterFiles.length > 0) {
+      resolvedPaths = chapterFiles
+    }
+  }
+
   const outputs: string[] = []
   const ffmpegCmd = opts.choice.kind !== 'audio' ? (opts.ffmpegLocation ?? (await findFfmpeg())) : undefined
-  for (const downloadedPath of downloadedPaths) {
+  for (const downloadedPath of resolvedPaths) {
     if (path.dirname(downloadedPath) !== opts.outDir || !(await fs.lstat(downloadedPath)).isFile()) {
       throw new Error('Unexpected download path')
     }
@@ -729,4 +762,93 @@ function cleanYtDlpError(stderr: string): string {
     .filter(l => l.startsWith('ERROR:'))
   const last = lines.at(-1)
   return last ? last.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?/, '') : ''
+}
+
+const AUTH_ERROR_PATTERNS = [
+  /sign in to confirm/i,
+  /not a bot/i,
+  /--cookies(?:-from-browser)?/i,
+  /age[- ]restricted/i,
+  /confirm your age/i,
+  /login required/i,
+  /logged[- ]in/i,
+  /authentication/i,
+  /members[- ]only/i,
+  /private video/i,
+  /http error 40[13]/i,
+  /only available to/i,
+]
+
+/**
+ * Returns true when an error message looks like an auth, cookie, age-gate, or
+ * bot-check failure that may succeed when retried with browser cookies.
+ */
+export function isAuthOrBotError(message: string): boolean {
+  return AUTH_ERROR_PATTERNS.some(pattern => pattern.test(message))
+}
+
+export type ThumbnailDownloadOptions = {
+  ytdlp: string
+  ffmpegLocation?: string
+  url: string
+  outDir: string
+  cookies?: string
+  proxy?: string
+  filenameStyle?: FilenameStyle
+  template?: string
+}
+
+/**
+ * Download only the video's cover thumbnail (converted to PNG when FFmpeg is
+ * available) and publish it to `outDir`.
+ */
+export async function downloadThumbnail(opts: ThumbnailDownloadOptions, signal?: AbortSignal): Promise<string> {
+  await fs.mkdir(opts.outDir, {recursive: true})
+  const staging = await fs.mkdtemp(path.join(path.resolve(opts.outDir), '.snag-thumb-'))
+  try {
+    const outputTemplate = resolveOutputTemplate({
+      playlist: false,
+      filenameStyle: opts.filenameStyle,
+      template: opts.template,
+    })
+    const args = [
+      '--ignore-config',
+      ...(opts.cookies ? ['--cookies-from-browser', opts.cookies] : []),
+      ...(opts.proxy ? ['--proxy', opts.proxy] : []),
+      '--skip-download',
+      '--no-playlist',
+      '--no-warnings',
+      '--write-thumbnail',
+      ...(opts.ffmpegLocation ? ['--convert-thumbnails', 'png'] : []),
+      ...(opts.ffmpegLocation && opts.ffmpegLocation !== 'ffmpeg' ? ['--ffmpeg-location', opts.ffmpegLocation] : []),
+      '-o',
+      path.join(staging, outputTemplate),
+      opts.url,
+    ]
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(opts.ytdlp, args, {signal})
+      activeChildren.add(child)
+      let stderr = ''
+      child.stderr.on('data', chunk => (stderr += chunk))
+      child.on('error', error => {
+        activeChildren.delete(child)
+        reject(error)
+      })
+      child.on('close', code => {
+        activeChildren.delete(child)
+        if (signal?.aborted) {
+          reject(new Error('Download cancelled.'))
+          return
+        }
+        if (code === 0) resolve()
+        else reject(new Error(cleanYtDlpError(stderr) || `Thumbnail download failed (yt-dlp exit code ${code}).`))
+      })
+    })
+    const images = (await fs.readdir(staging)).filter(name => /\.(png|jpe?g|webp)$/i.test(name)).sort()
+    if (!images.length) throw new Error('No thumbnail available for this video.')
+    const file = images[0]!
+    return await publish(path.join(staging, file), path.join(path.resolve(opts.outDir), file))
+  } finally {
+    await fs.rm(staging, {recursive: true, force: true})
+  }
 }
